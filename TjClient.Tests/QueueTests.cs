@@ -229,9 +229,9 @@ static class QueueTests
         Assert.True(collector.Files.Values.All(x => x.Completions == 1 && x.Registrations == 1));
     }
 
-    private sealed class JournalCollector : IDisposable
+    internal sealed class JournalCollector : IDisposable
     {
-        public Dictionary<string, MemoryCollector> Files { get; } = new();
+        public System.Collections.Concurrent.ConcurrentDictionary<string, MemoryCollector> Files { get; } = new();
         public IEnumerable<string> Texts => Files.Values.Select(x => Encoding.UTF8.GetString(x.Bytes.ToArray()));
         public CollectorClient Api { get; }
         public bool Offline { get; set; }
@@ -242,6 +242,7 @@ static class QueueTests
             http = new HttpClient(new Handler(Handle));
             Api = new CollectorClient("https://localhost", "synthetic", http);
         }
+        public CollectorClient Connect(ClientProfile profile) => new(profile.Endpoint, profile.Token, http);
         public void Import() { foreach (var file in Files.Values.Where(x => x.State == "queued")) file.State = "imported"; }
         private async Task<HttpResponseMessage> Handle(HttpRequestMessage request)
         {
@@ -257,7 +258,7 @@ static class QueueTests
                 {
                     file = new MemoryCollector { LoseChunkReply = LoseChunk };
                     LoseChunk = false;
-                    Files.Add(key, file);
+                    file = Files.GetOrAdd(key, file);
                 }
                 else file = existing;
             }

@@ -3,6 +3,9 @@ namespace TjClient.Core;
 public sealed record ClientProfile
 {
     public string Folder { get; init; } = "";
+    public JournalFolder[]? ConfiguredFolders { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<JournalFolder> Folders => ConfiguredFolders ?? [new JournalFolder(Folder)];
     public string Endpoint { get; init; } = "";
     public string Token { get; init; } = "";
     public long SourceId { get; init; }
@@ -15,15 +18,25 @@ public sealed record ClientProfile
     public string ConsentBinding { get; init; } = "";
     [System.Text.Json.Serialization.JsonIgnore]
     public string QueueKey => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(Folder).TrimEnd('\\').ToUpperInvariant() + "\n" + EndpointPolicy.Parse(Endpoint).AbsoluteUri + "\n" + SourceId)));
-    private string Binding => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(QueueKey + "\n" + Token + "\n" + Mode + "\n" + Since?.UtcTicks)));
+    private string Binding => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(QueueKey + "\n" + Token + "\n" + Mode + "\n" + Since?.UtcTicks + FolderBinding)));
+    private string FolderBinding => ConfiguredFolders == null ? "" : "\n" + System.Text.Json.JsonSerializer.Serialize(
+        ConfiguredFolders.Select(folder => new { Path = JournalFolder.Normalize(folder.Path).ToUpperInvariant(), folder.UserName }));
+    public ClientProfile WithFolders(IReadOnlyList<JournalFolder> folders)
+    {
+        JournalFolder.Validate(folders);
+        var first = folders.FirstOrDefault();
+        return this with { Folder = first?.Path ?? "", ConfiguredFolders = folders.Count > 1 || first?.UserName.Length > 0 ? folders.ToArray() : null,
+            Running = false, ConsentBinding = "" };
+    }
     public ClientProfile ChangeEndpoint(string endpoint) => endpoint == Endpoint ? this : this with { Endpoint = endpoint, Token = "", SourceId = 0, SourceName = "", ConsentBinding = "", Running = false };
-    public ClientProfile ChangeFolder(string folder) => folder == Folder ? this : this with { Folder = folder, ConsentBinding = "", Mode = InitialMode.NewFiles, Since = null, Running = false };
+    public ClientProfile ChangeFolder(string folder) => folder == Folder ? this : this with { Folder = folder, ConfiguredFolders = null, ConsentBinding = "", Mode = InitialMode.NewFiles, Since = null, Running = false };
     public static bool ValidInterval(int seconds) => seconds is >= 60 and <= 86400;
     public ClientProfile UpgradeInterval() => IntervalSeconds is >= 5 and < 60 ? this with { IntervalSeconds = 60 } : this;
     public ClientProfile Approve()
     {
         if (SourceId <= 0 || string.IsNullOrWhiteSpace(Token) || !Path.IsPathFullyQualified(Folder) || !ValidInterval(IntervalSeconds)
             || (Mode == InitialMode.ModifiedSince && Since == null)) throw new InvalidOperationException("Проверьте папку, источник, интервал и дату.");
+        JournalFolder.Validate(Folders);
         return this with { ConsentBinding = Binding };
     }
     public void RequireConsent()
