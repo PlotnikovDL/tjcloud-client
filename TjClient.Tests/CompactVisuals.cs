@@ -25,6 +25,7 @@ static class CompactVisuals
                 window.Show();
                 await Task.Delay(80);
                 await window.CaptureCompactStates(output, server);
+                await window.CaptureFolderSettings(output);
             }
             finally { window.DisposeTestWindow(); }
             var saved = new ClientProfile { Folder = fixture.Root, Endpoint = "https://localhost:19443", Token = "synthetic", SourceId = 7,
@@ -41,6 +42,32 @@ static class CompactVisuals
 
 public partial class MainWindow
 {
+    internal async Task CaptureFolderSettings(string output)
+    {
+        loading = true;
+        profile = profile.WithFolders([new(@"C:\TestTJ"), new(@"\\files.example.test\journal", @"TEST\reader")]);
+        RefreshFolderList();
+        FolderList.SelectedIndex = 1;
+        loading = false;
+        SettingsExpander.IsExpanded = false;
+        await Task.Delay(50);
+        SaveVisual(SourceSettings, Path.Combine(output, "12-folder-list.png"), 1);
+        FolderList.IsDropDownOpen = true;
+        await Task.Delay(80);
+        var popup = (System.Windows.Controls.Primitives.Popup)FolderList.Template.FindName("PART_Popup", FolderList);
+        SaveVisual((FrameworkElement)popup.Child, Path.Combine(output, "12-folder-options.png"), 1);
+        FolderList.IsDropDownOpen = false;
+        var editor = new FolderEditor(profile.Folders[1]) { Owner = this, ShowActivated = false };
+        try
+        {
+            editor.Show();
+            editor.SecretBox.Password = "synthetic";
+            editor.Remember.IsChecked = true;
+            SaveVisual(editor, Path.Combine(output, "13-folder-account.png"), 1);
+        }
+        finally { editor.Close(); }
+    }
+
     internal async Task CaptureSavedCompactProfile(string output)
     {
         SettingsExpander.IsExpanded = true;

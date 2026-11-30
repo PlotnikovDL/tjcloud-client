@@ -18,7 +18,11 @@
         <Grid.ColumnDefinitions><ColumnDefinition Width="232"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <TextBlock Text="Папка технологического журнала" VerticalAlignment="Center" Margin="0,0,0,8"/>
-        <DockPanel Grid.Column="1" Margin="0,0,0,8" Height="32" VerticalAlignment="Center"><Button Content="Выбрать..." DockPanel.Dock="Right" Click="ChooseFolder" Margin="8,0,0,0"/><TextBox x:Name="FolderBox" ToolTip="Локальный или UNC-путь с правами текущего пользователя. Клиент открывает журналы только для чтения."/></DockPanel>
+        <DockPanel Grid.Column="1" Margin="0,0,0,8" Height="32" VerticalAlignment="Center"><Button Content="Добавить..." DockPanel.Dock="Right" Click="AddFolder" Margin="6,0,0,0"/>
+          <Button Content="Настроить..." DockPanel.Dock="Right" Click="EditFolder" Margin="6,0,0,0" ToolTip="Путь, учётная запись или удаление папки"/>
+          <Button x:Name="BrowseButton" Content="Выбрать..." DockPanel.Dock="Right" Click="ChooseFolder" Margin="6,0,0,0"/>
+          <Grid><TextBox x:Name="FolderBox" ToolTip="Локальная или сетевая папка ТЖ"/>
+            <ComboBox x:Name="FolderList" DisplayMemberPath="Path" VerticalContentAlignment="Center" Visibility="Collapsed" ToolTip="Папки наблюдения"/></Grid></DockPanel>
         <TextBlock Grid.Row="1" Text="Ключ источника" VerticalAlignment="Center"/>
         <PasswordBox Grid.Row="1" Grid.Column="1" x:Name="TokenBox" Height="32" Padding="7,4" VerticalContentAlignment="Center" ToolTip="Хранится с DPAPI CurrentUser. При смене адреса ключ очищается."/>
       </Grid>
