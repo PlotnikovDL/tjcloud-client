@@ -24,7 +24,24 @@ New-Item -ItemType Directory -Path $profile | Out-Null
 [IO.File]::WriteAllBytes((Join-Path $profile 'preserve-profile.fixture'), [byte[]](1, 3, 5, 7, 11))
 $profileBefore = @(Get-ChildItem -LiteralPath $profile -File -Recurse | ForEach-Object { "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" })
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$startupBefore = if (Test-Path $runKey) { Get-ItemProperty $runKey | ConvertTo-Json -Compress } else { '' }
+function Get-StartupSnapshot {
+    $values = @()
+    if (Test-Path -LiteralPath $runKey) {
+        $key = Get-Item -LiteralPath $runKey
+        try {
+            $values = @(foreach ($name in ($key.GetValueNames() | Sort-Object)) {
+                [ordered]@{
+                    Name = $name
+                    Kind = $key.GetValueKind($name).ToString()
+                    Data = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                }
+            })
+        }
+        finally { $key.Close() }
+    }
+    ConvertTo-Json -InputObject $values -Depth 5 -Compress
+}
+$startupBefore = Get-StartupSnapshot
 $legacyKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($metadata.ProductCode)"
 $legacyDirectory = Join-Path $env:LOCALAPPDATA 'Programs/TJCloudClient'
 if ((Test-Path -LiteralPath $legacyKey) -or (Test-Path -LiteralPath $legacyDirectory)) { throw 'Unexpected existing user installation.' }
@@ -70,7 +87,7 @@ foreach ($source in Get-ChildItem -LiteralPath $PublishDirectory -File -Recurse)
 }
 $profileAfter = @(Get-ChildItem -LiteralPath $profile -File -Recurse | ForEach-Object { "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" })
 if (Compare-Object $profileBefore $profileAfter) { throw 'Install, smoke or uninstall changed the profile.' }
-$startupAfter = if (Test-Path $runKey) { Get-ItemProperty $runKey | ConvertTo-Json -Compress } else { '' }
+$startupAfter = Get-StartupSnapshot
 if ($startupBefore -ne $startupAfter) { throw 'Install, smoke or uninstall changed autostart registration.' }
 Write-Host 'PASS runner-only install, registration, exact payload, native smoke, uninstall, profile preservation and unchanged autostart.'
 
@@ -119,7 +136,7 @@ try {
     if ((Test-Path $key) -or (Test-Path (Join-Path $probeDestination 'TjCloudClient.exe'))) { throw 'Probe uninstall left its registration or executable.' }
     $profileAfter = @(Get-ChildItem -LiteralPath $profile -File -Recurse | ForEach-Object { "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" })
     if (Compare-Object $profileBefore $profileAfter) { throw 'Restart probe changed the synthetic profile.' }
-    $startupAfter = if (Test-Path $runKey) { Get-ItemProperty $runKey | ConvertTo-Json -Compress } else { '' }
+    $startupAfter = Get-StartupSnapshot
     if ($startupBefore -ne $startupAfter) { throw 'Restart probe changed autostart.' }
     Write-Host 'PASS synthetic installer upgrade and guarded single restart, profile bytes and autostart preserved. This is not full client auto-update acceptance.'
 }

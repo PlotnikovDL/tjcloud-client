@@ -113,23 +113,23 @@ public partial class MainWindow
                 access.Read(() => queue.BeginObservation(folder.Path, active.Mode, active.Since));
                 var engine = new ClientEngine(folder.Path, active.SourceId, queue, api, access);
                 var lastProgress = DateTimeOffset.MinValue;
-                Task Publish()
+                void Publish()
                 {
                     var current = RowsForFolder(queue.All(), folder.Path, folders.Count > 1);
-                    return Dispatcher.InvokeAsync(() =>
+                    Dispatcher.BeginInvoke(() =>
                     {
                         rows[index] = current;
                         DisplayRows(rows.Where(group => group != null).SelectMany(group => group).ToList());
-                    }).Task;
+                    });
                 }
                 engine.Progress += item =>
                 {
                     if ((DateTimeOffset.UtcNow - lastProgress).TotalMilliseconds < 350) return;
                     lastProgress = DateTimeOffset.UtcNow;
-                    _ = Publish();
+                    Publish();
                 };
                 try { await engine.Run(ct); }
-                finally { await Publish(); }
+                finally { Publish(); }
                 return null;
             }
             catch (Exception error) when ((folders.Count > 1 || folder.Path.StartsWith(@"\\", StringComparison.Ordinal))
