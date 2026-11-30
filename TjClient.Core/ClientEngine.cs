@@ -1,7 +1,8 @@
 namespace TjClient.Core;
 
-public sealed class ClientEngine(string root, long sourceId, QueueStore queue, CollectorClient api)
+public sealed class ClientEngine(string root, long sourceId, QueueStore queue, CollectorClient api, FolderAccess? folderAccess = null)
 {
+    private readonly FolderAccess access = folderAccess ?? FolderAccess.Current;
     public event Action<QueueItem>? Progress;
     public async Task Run(CancellationToken ct = default)
     {
@@ -11,7 +12,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         try { status = await api.Status(ct); }
         catch (TransportException error) when (error.Transient)
         {
-            queue.Capture(root, queue.BatchLimit, ct);
+            access.Read(() => queue.Capture(root, queue.BatchLimit, ct));
             throw;
         }
         if (status.ProtocolVersion != 1 || status.SourceId != sourceId || status.ChunkBytes is < 1 or > 4194304 || status.MaxFileBytes <= 0)
@@ -20,7 +21,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         queue.RememberBatchLimit(target);
         IOException? scanError = null;
         bool hasRoom = true;
-        try { hasRoom = queue.Capture(root, target, ct); }
+        try { hasRoom = access.Read(() => queue.Capture(root, target, ct)); }
         catch (IOException error) when (error is not FileChangedException) { scanError = error; }
         // Статус уже известной передачи не зависит от доступности исходного каталога.
         foreach (var known in queue.All().Where(x => x.UploadId != null && x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry or QueueState.Delivered or QueueState.Importing))
@@ -36,18 +37,18 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         }
         if (!hasRoom && scanError == null)
         {
-            try { queue.Capture(root, target, ct); }
+            try { access.Read(() => queue.Capture(root, target, ct)); }
             catch (IOException error) when (error is not FileChangedException) { scanError = error; }
         }
         foreach (var known in queue.All().Where(x => x.RangeStart == null && x.Hash.Length != 0 && x.State is QueueState.Delivered or QueueState.Importing or QueueState.Imported or QueueState.ImportFailed or QueueState.Expired or QueueState.ImportStatusUnavailable))
         {
             ct.ThrowIfCancellationRequested();
-            if (!File.Exists(Path.Combine(root, known.File.RelativePath))) continue;
+            if (!access.Read(() => File.Exists(Path.Combine(root, known.File.RelativePath)))) continue;
             try
             {
-                using var locked = new LockedLog(root, known.File);
+                using var locked = access.Read(() => new LockedLog(root, known.File));
                 if (locked.Hash() != known.Hash) throw new FileChangedException();
-                locked.Verify();
+                access.Read(locked.Verify);
             }
             catch (FileChangedException error) { Save(known with { State = QueueState.Conflict, Error = error.Message }); throw; }
         }
@@ -74,7 +75,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         if (item is { RangeStart: null, UploadId: null, JobId: null, Offset: 0 } && item.File.Size is 0 or 3)
         {
             // Старая очередь хранит файл целиком. Позиция чтения уже сохранена при её обновлении.
-            using var small = item.File.Size == 3 ? new LockedLog(root, item.File) : null;
+            using var small = item.File.Size == 3 ? access.Read(() => new LockedLog(root, item.File)) : null;
             if (small == null || small.StartsWithUtf8Marker())
             {
                 if (small != null && item.Hash.Length != 0 && item.Hash != small.Hash()) throw new FileChangedException();
@@ -88,9 +89,9 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
                 Error = $"Размер файла {item.File.Size} байт превышает лимит {Math.Min(status.MaxFileBytes, 2147483648L)} байт. Остальная очередь продолжается. После устранения причины нажмите «Повторить выбранное»." });
             return;
         }
-        using var locked = item.RangeStart == null ? new LockedLog(root, item.File) : null;
+        using var locked = item.RangeStart == null ? access.Read(() => new LockedLog(root, item.File)) : null;
         var hash = locked?.Hash() ?? item.Hash;
-        locked?.Verify();
+        if (locked != null) access.Read(locked.Verify);
         if (item.Hash.Length != 0 && item.Hash != hash) throw new FileChangedException();
         item = item with { Hash = hash };
         Save(item);
@@ -118,7 +119,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
             Save(item);
         }
         if (locked != null && locked.Hash() != hash) throw new FileChangedException();
-        locked?.Verify();
+        if (locked != null) access.Read(locked.Verify);
         Save(Apply(item, await api.Complete(item.UploadId!, ct)));
     }
     private void SaveTransportFailure(QueueItem item, TransportException error)

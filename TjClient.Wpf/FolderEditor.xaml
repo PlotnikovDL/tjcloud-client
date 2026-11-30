@@ -1,0 +1,19 @@
+<Window x:Class="TjClient.Wpf.FolderEditor" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Папка технологического журнала" Width="550" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner" Background="#F6F8FB" FontFamily="Segoe UI" FontSize="14">
+  <StackPanel Margin="20">
+    <TextBlock Text="Путь к папке" Margin="0,0,0,5"/>
+    <DockPanel><Button DockPanel.Dock="Right" Content="Выбрать..." Padding="12,4" Margin="8,0,0,0" Click="Browse"/><TextBox x:Name="PathBox" Padding="6,5"/></DockPanel>
+    <CheckBox x:Name="OtherAccount" Content="Использовать другую учётную запись Windows" Margin="0,16,0,6"/>
+    <StackPanel IsEnabled="{Binding IsChecked, ElementName=OtherAccount}">
+      <TextBlock Text="Логин" Margin="0,6,0,4"/><TextBox x:Name="LoginBox" Padding="6,5" ToolTip="Имя, ДОМЕН\имя или имя@домен"/>
+      <TextBlock Text="Пароль" Margin="0,8,0,4"/><PasswordBox x:Name="SecretBox" Padding="6,5"/>
+      <CheckBox x:Name="Remember" Content="Сохранить пароль для следующих запусков" Margin="0,8,0,4"/>
+    </StackPanel>
+    <TextBlock x:Name="ErrorText" Foreground="#A63422" TextWrapping="Wrap" Margin="0,6"/>
+    <DockPanel LastChildFill="False">
+      <Button x:Name="RemoveButton" Content="Убрать папку" Padding="12,5" Click="Remove"/>
+      <Button DockPanel.Dock="Right" Content="Отмена" IsCancel="True" Padding="12,5" Margin="8,0,0,0"/>
+      <Button x:Name="SaveButton" DockPanel.Dock="Right" Content="Сохранить" IsDefault="True" Padding="12,5" Click="Accept"/>
+    </DockPanel>
+  </StackPanel>
+</Window>

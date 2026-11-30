@@ -14,6 +14,8 @@ if (args.Length == 2 && args[0] == "--protect-config") return IntegrationHarness
 if (args.Length == 2 && args[0] == "--integration") return await IntegrationHarness.Run(args[1]);
 if (args.Length == 2 && args[0] == "--unc-scan") return IntegrationHarness.ReadUnc(args[1]);
 
+if (args.Length == 2 && args[0] == "--smb-account") return TjClient.Wpf.FolderTests.SmbAccount(args[1]);
+
 var tests = new List<(string Name, Action Run)>
 {
     ("endpoint_rejects_plaintext_and_secret_urls", () =>
@@ -54,6 +56,9 @@ tests.Add(("reconcile_lost_complete_without_original_file", EngineTests.LostComp
 tests.Add(("reconcile_accepted_without_root_still_reports_scan_failure", EngineTests.AcceptedWithoutRoot));
 tests.Add(("reconcile_uploading_still_requires_available_unchanged_source", EngineTests.UploadingWithoutSource));
 tests.Add(("oversize_error_persists_without_blocking_or_automatic_retry", EngineTests.OversizeDoesNotBlock));
+tests.Add(("wpf_folders_resume_isolate_outage_and_remove", TjClient.Wpf.FolderTests.Multiple));
+tests.Add(("wpf_edit_folder_credentials_and_confirm_target", TjClient.Wpf.FolderTests.EditSelection));
+tests.Add(("folder_account_storage_and_consent", TjClient.Wpf.FolderTests.AccountStorage));
 tests.Add(("wpf_compact_new_profile_prod_saved_dev_unchanged_no_network", TjClient.Wpf.CompactWindowTests.ProfileDefaults));
 tests.Add(("wpf_compact_exclusive_modes_centered_date_paused_period", TjClient.Wpf.CompactWindowTests.ModesAndDate));
 tests.Add(("wpf_migrates_saved_poll_interval_before_first_cycle_and_checks_bounds", TjClient.Wpf.WindowTests.PollIntervals));

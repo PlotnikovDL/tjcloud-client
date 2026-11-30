@@ -127,6 +127,7 @@ public partial class MainWindow : Window
         var upgraded = profile.UpgradeInterval();
         if (upgraded != profile) { profile = upgraded; SaveProfile(); }
         FolderBox.Text = profile.Folder;
+        RefreshFolderList();
         EndpointBox.Text = profile.Endpoint;
         TokenBox.Password = profile.Token;
         IntervalBox.Text = profile.IntervalSeconds.ToString();
@@ -258,22 +259,9 @@ public partial class MainWindow : Window
             var status = await api.Status(ct);
             if (status.ProtocolVersion != 1 || status.ChunkBytes is < 1 or > 4194304 || status.SourceId <= 0) throw new InvalidOperationException("Несовместимый протокол сервера.");
             candidate = candidate with { SourceId = status.SourceId, SourceName = status.SourceName, Running = false, ConsentBinding = "" };
-            var snapshot = await Task.Run(() => LogScanner.Scan(candidate.Folder), ct);
+            var preview = await Task.Run(() => PreviewFolders(candidate, ct), ct);
             ct.ThrowIfCancellationRequested();
-            using var queue = OpenQueue(candidate);
-            existingQueue = queue.Initialized;
-            var preview = existingQueue
-                ? queue.PreviewPeriod(snapshot, candidate.Mode, candidate.Since)
-                : PreviewPlan.Select(candidate, snapshot).Select(x => new QueueItem(x)).ToList();
-            await Task.Run(() =>
-            {
-                foreach (var file in snapshot)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    using var reader = new LockedLog(candidate.Folder, file, growing: true);
-                }
-            }, ct);
-            ct.ThrowIfCancellationRequested();
+            existingQueue = preview.Initialized;
             checkedProfile = candidate;
             profile = candidate;
             UpdateRecipient();
@@ -282,7 +270,7 @@ public partial class MainWindow : Window
 
             StatusText.Text = "Проверка пройдена. Проверьте список файлов и подтвердите папку и получателя.";
             LastContactText.Text = $"Последняя успешная связь: {DateTime.Now:G}";
-            ShowQueue(preview);
+            DisplayRows(preview.Rows);
             SaveProfile();
         }
         catch (OperationCanceledException) { StatusText.Text = "Проверка отменена. Передача не начиналась."; }
@@ -311,7 +299,7 @@ public partial class MainWindow : Window
             cancellation = new CancellationTokenSource();
             try
             {
-                await Task.Run(() => { using var queue = OpenQueue(selected); queue.ConfirmObservation(selected.Folder, selected.Mode, selected.Since); });
+                await Task.Run(() => ConfirmFolders(selected));
                 existingQueue = true;
                 var confirmed = selected with { Running = schedule && startIntentPending };
                 if (RecipientCheck.IsChecked != true)
@@ -341,23 +329,15 @@ public partial class MainWindow : Window
             if (RecipientCheck.IsChecked != true) throw new InvalidOperationException("Согласие на передачу отозвано. Подтвердите папку и получателя.");
             active.RequireConsent();
             StatusText.Text = "Проверка очереди и доставка...";
-            await Task.Run(async () =>
+            var folderErrors = await DeliverFolders(active, ct);
+            ct.ThrowIfCancellationRequested();
+            if (folderErrors.Any(error => error != null))
             {
-                using var queue = OpenQueue(active);
-                queue.BeginObservation(active.Folder, active.Mode, active.Since);
-                using var api = createClient(active);
-                var engine = new ClientEngine(active.Folder, active.SourceId, queue, api);
-                var lastProgress = DateTimeOffset.MinValue;
-                engine.Progress += item =>
-                {
-                    if ((DateTimeOffset.UtcNow - lastProgress).TotalMilliseconds < 350) return;
-                    lastProgress = DateTimeOffset.UtcNow;
-                    var rows = queue.All();
-                    _ = Dispatcher.BeginInvoke(() => ShowQueue(rows));
-                };
-                try { await engine.Run(ct); }
-                finally { var rows = queue.All(); _ = Dispatcher.BeginInvoke(() => ShowQueue(rows)); }
-            }, ct);
+                if (updateQuiescing) updateDrainFailed = true;
+                if (folderErrors.Any(error => error == null)) LastContactText.Text = $"Последняя успешная связь: {DateTime.Now:G}";
+                StatusText.Text = string.Join(Environment.NewLine, folderErrors.Where(error => error != null));
+                return;
+            }
             failures = 0;
             LastContactText.Text = $"Последняя успешная связь: {DateTime.Now:G}";
             StatusText.Text = running ? "Наблюдение включено. После импорта порция исчезнет из очереди." : "Отправка сейчас завершена. Периодическое наблюдение на паузе.";
@@ -412,7 +392,8 @@ public partial class MainWindow : Window
         try
         {
             profile.RequireConsent();
-            using (var queue = OpenQueue(profile))
+            var selectedFolder = profile.Folders.Single(f => f.Path == (row.Root ?? profile.Folder));
+            using (var queue = OpenQueue(profile with { Folder = selectedFolder.Path }))
             {
                 var item = queue.All().Single(x => x.UploadPath == row.Key);
                 if (item.State is not (QueueState.Expired or QueueState.Error or QueueState.ImportStatusUnavailable)) throw new InvalidOperationException("Выберите истёкшую передачу, ошибку или файл с недоступным статусом импорта.");
@@ -429,14 +410,18 @@ public partial class MainWindow : Window
                     SetBusy(true);
                     cancellation = new CancellationTokenSource();
                     var ct = cancellation.Token;
-                    var folder = profile.Folder;
+                    var folder = selectedFolder.Path;
                     try
                     {
                         await Task.Run(() =>
                         {
-                            using var locked = new LockedLog(folder, item.File);
-                            if (item.Hash.Length != 0 && locked.Hash() != item.Hash) throw new FileChangedException();
-                            locked.Verify();
+                            using var access = FolderAccess.Open(selectedFolder);
+                            access.Read(() =>
+                            {
+                                using var locked = new LockedLog(folder, item.File);
+                                if (item.Hash.Length != 0 && locked.Hash() != item.Hash) throw new FileChangedException();
+                                locked.Verify();
+                            });
                         }, ct);
                         ct.ThrowIfCancellationRequested();
                     }
@@ -473,8 +458,7 @@ public partial class MainWindow : Window
     }
     private void ShowQueue(IReadOnlyList<QueueItem> items)
     {
-        QueueGrid.ItemsSource = items.Select(x => new QueueRow(x.File.RelativePath, StateName(x.State), x.Offset, x.File.Size, x.JobId?.ToString() ?? "", x.Error) { Key = x.UploadPath, RangeStart = x.RangeStart }).ToList();
-        TotalText.Text = $"всего {items.Count}";
+        DisplayRows(RowsForFolder(items, profile.Folder, false));
     }
 
     private static string StateName(QueueState state) => state switch
@@ -487,7 +471,7 @@ public partial class MainWindow : Window
     private static string Friendly(Exception error) => error switch
     {
         TransportException or FileChangedException or QueueFullException or InvalidOperationException or ArgumentException => error.Message,
-        UnauthorizedAccessException => "Нет доступа. Проверьте права текущего пользователя к папке или профилю.",
+        UnauthorizedAccessException => "Нет доступа. Проверьте учётную запись и права на чтение папки.",
         IOException => "Ошибка чтения папки, файл занят, изменён или путь содержит ссылку. Передача остановлена.",
         _ => "Операция остановлена. Проверьте параметры, доступ к папке и состояние сервера. Секреты в диагностику не записываются."
     };
@@ -548,6 +532,7 @@ public partial class MainWindow : Window
 
 public sealed record QueueRow(string Path, string State, long Offset, long Size, string Job, string Error)
 {
+    public string? Root { get; init; }
     public string Key { get; init; } = Path;
     public long? RangeStart { get; init; }
     public string Progress

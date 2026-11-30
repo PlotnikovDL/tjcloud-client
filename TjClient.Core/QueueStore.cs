@@ -9,13 +9,15 @@ public enum InitialMode { NewFiles, ModifiedSince }
 public enum QueueState { Baseline, Pending, Uploading, Retry, Delivered, Importing, Imported, ImportFailed, Expired, Conflict, Error, ImportStatusUnavailable }
 public sealed record QueueItem(LocalFile File, string Hash = "", string? UploadId = null, long Offset = 0, QueueState State = QueueState.Pending, long? JobId = null, int Attempts = 0, long NextAttemptTicks = 0, string Error = "", long? RangeStart = null)
 {
+    public string? FolderIdentity { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string UploadPath
     {
         get
         {
             if (RangeStart is not long start) return File.RelativePath;
-            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(File.RelativePath.ToUpperInvariant()));
+            var name = File.RelativePath.ToUpperInvariant();
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(FolderIdentity == null ? name : FolderIdentity + "\n" + name));
             var parts = File.RelativePath.Split('/');
             return $"tjparts/{Convert.ToHexStringLower(hash)}-{start:x}-{start + File.Size:x}/{parts[^2]}/{parts[^1]}";
         }
@@ -227,7 +229,7 @@ public sealed class QueueStore : IDisposable
     }
     private void Stage(LocalFile source, LockedLog log, long start, long end, Cursor cursor, CancellationToken ct)
     {
-        var item = new QueueItem(source with { Size = end - start }, RangeStart: start);
+        var item = new QueueItem(source with { Size = end - start }, RangeStart: start) { FolderIdentity = Setting("identity") };
         string key = item.UploadPath;
         using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
