@@ -176,17 +176,15 @@ public partial class MainWindow
         NewFilesRadio.IsChecked = !SinceRadio.IsChecked;
         SincePicker.SelectedDate = profile.Since?.LocalDateTime;
         loading = false;
-        CheckClick(this, new RoutedEventArgs());
-        while (busy) await Task.Delay(10);
-        Assert.True((checkedProfile != null) == expected, "Результат проверки папки: " + StatusText.Text);
+        RecipientCheck.IsChecked = true;
+        await Start(false);
+        Assert.True(expected == StatusText.Text.Contains("завершена"), "Результат запуска: " + StatusText.Text);
         if (!expected) Assert.True(StatusText.Text.Contains(profile.Folder));
     }
 
     internal async Task CheckFoldersAndStart(ClientProfile candidate)
     {
         await CheckFolderAccess(candidate, true);
-        RecipientCheck.IsChecked = true;
-        await Start(false);
         Assert.True(profile.ConsentBinding.Length > 0, "Согласие на отправку должно сохраниться");
     }
 }

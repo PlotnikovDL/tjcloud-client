@@ -95,25 +95,41 @@ public sealed class QueueStore : IDisposable
     {
         if (!Initialized) ConfirmObservation(root, mode, since);
     }
-    public void ConfirmObservation(string root, InitialMode mode, DateTimeOffset? since)
+    public IReadOnlyList<LocalFile>? PrepareObservation(string root, InitialMode mode, DateTimeOffset? since, CancellationToken ct, Action<int> progress)
+    {
+        long threshold = Threshold(mode, since);
+        if (Initialized && DiscoverySince == threshold && (threshold != 0
+            || (Setting("initial_mode") ?? nameof(InitialMode.NewFiles)) == mode.ToString())) return null;
+        return InitializeObservation(root, mode, since, ct, progress);
+    }
+
+    public void ConfirmObservation(string root, InitialMode mode, DateTimeOffset? since) =>
+        InitializeObservation(root, mode, since, CancellationToken.None, null);
+
+    private IReadOnlyList<LocalFile> InitializeObservation(string root, InitialMode mode, DateTimeOffset? since,
+        CancellationToken ct, Action<int>? progress)
     {
         long threshold = Threshold(mode, since);
         // Для уже открытых файлов сохраняем границу наблюдения, даже если в файле пока только метка.
-        var files = LogScanner.Enumerate(root).ToList();
+        var files = LogScanner.Enumerate(root, ct, progress).ToList();
         using var transaction = db.BeginTransaction();
         bool continueNew = Initialized && mode == InitialMode.NewFiles && DiscoverySince == 0;
         foreach (var file in files)
         {
+            ct.ThrowIfCancellationRequested();
             var cursor = GetCursor(file.RelativePath);
             bool selected = mode == InitialMode.ModifiedSince && file.ModifiedTicks >= threshold;
             if (cursor == null) PutCursor(file.RelativePath, InitialCursor(root, file, selected || continueNew));
             else if (selected && cursor.History < cursor.Cut)
                 PutCursor(file.RelativePath, cursor with { Backfill = true });
         }
+        Set("initial_mode", mode.ToString());
         Set("discovery_since_ticks", threshold.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Set("initialized", "1");
         Set("journal_cursors", "1");
+        ct.ThrowIfCancellationRequested();
         transaction.Commit();
+        return files;
     }
     public IReadOnlyList<QueueItem> PreviewPeriod(IReadOnlyList<LocalFile> files, InitialMode mode, DateTimeOffset? since)
     {
@@ -136,7 +152,7 @@ public sealed class QueueStore : IDisposable
 
     private static Cursor InitialCursor(string root, LocalFile file, bool selected)
     {
-        if (LogScanner.IsMarkerOnly(root, file)) return new(file.CreatedTicks, 3, 0, 0, false, true);
+        if (selected && LogScanner.IsMarkerOnly(root, file)) return new(file.CreatedTicks, 3, 0, 0, false, true);
         return new(file.CreatedTicks, selected ? 0 : file.Size, selected ? 0 : file.Size, 0, false, selected || file.Size == 0);
     }
 
@@ -146,13 +162,13 @@ public sealed class QueueStore : IDisposable
         if (bytes != BatchLimit) Set("batch_limit", bytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
-    internal bool Capture(string root, long targetBytes, CancellationToken ct)
+    internal bool Capture(string root, long targetBytes, CancellationToken ct, IReadOnlyList<LocalFile>? snapshot = null, Action<int>? progress = null)
     {
         if (!Initialized) throw new InvalidOperationException("Нужно подтвердить начальный режим.");
         long threshold = DiscoverySince;
         int available = quota - Count();
         if (available <= 0) return false;
-        foreach (var file in LogScanner.Enumerate(root))
+        foreach (var file in snapshot ?? LogScanner.Enumerate(root, ct, progress))
         {
             ct.ThrowIfCancellationRequested();
             var cursor = GetCursor(file.RelativePath);

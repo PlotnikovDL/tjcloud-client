@@ -4,24 +4,30 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
 {
     private readonly FolderAccess access = folderAccess ?? FolderAccess.Current;
     public event Action<QueueItem>? Progress;
-    public async Task Run(CancellationToken ct = default)
+    public event Action<int>? ScanProgress;
+    public event Action? RecipientVerified;
+    public Task Run(CancellationToken ct = default) => Run(ct, null, null);
+
+    public async Task Run(CancellationToken ct, CollectorStatus? verified, Func<IReadOnlyList<LocalFile>?>? prepareObservation)
     {
         queue.Bind(root, api.Endpoint.AbsoluteUri, sourceId);
         if (queue.All().Any(x => x.State == QueueState.Conflict)) throw new FileChangedException();
         CollectorStatus status;
-        try { status = await api.Status(ct); }
+        try { status = verified ?? await api.Status(ct); }
         catch (TransportException error) when (error.Transient)
         {
-            access.Read(() => queue.Capture(root, queue.BatchLimit, ct));
+            access.Read(() => queue.Capture(root, queue.BatchLimit, ct, prepareObservation?.Invoke(), ScanProgress));
             throw;
         }
         if (status.ProtocolVersion != 1 || status.SourceId != sourceId || status.ChunkBytes is < 1 or > 4194304 || status.MaxFileBytes <= 0)
             throw new InvalidDataException("Несовместимый протокол или изменился получатель.");
+        RecipientVerified?.Invoke();
         var target = Math.Min(status.MaxFileBytes, 1024 * 1024);
         queue.RememberBatchLimit(target);
+        var snapshot = access.Read(() => prepareObservation?.Invoke());
         IOException? scanError = null;
         bool hasRoom = true;
-        try { hasRoom = access.Read(() => queue.Capture(root, target, ct)); }
+        try { hasRoom = access.Read(() => queue.Capture(root, target, ct, snapshot, ScanProgress)); }
         catch (IOException error) when (error is not FileChangedException) { scanError = error; }
         // Статус уже известной передачи не зависит от доступности исходного каталога.
         foreach (var known in queue.All().Where(x => x.UploadId != null && x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry or QueueState.Delivered or QueueState.Importing))
@@ -37,7 +43,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         }
         if (!hasRoom && scanError == null)
         {
-            try { access.Read(() => queue.Capture(root, target, ct)); }
+            try { access.Read(() => queue.Capture(root, target, ct, snapshot, ScanProgress)); }
             catch (IOException error) when (error is not FileChangedException) { scanError = error; }
         }
         foreach (var known in queue.All().Where(x => x.RangeStart == null && x.Hash.Length != 0 && x.State is QueueState.Delivered or QueueState.Importing or QueueState.Imported or QueueState.ImportFailed or QueueState.Expired or QueueState.ImportStatusUnavailable))

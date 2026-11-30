@@ -44,15 +44,14 @@
     </StackPanel>
     <Grid Grid.Row="2" Margin="0,12,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="232"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="Получатель"/><TextBlock Grid.Column="1" x:Name="RecipientText" TextWrapping="Wrap" Foreground="#38577C"/></Grid>
     <StackPanel Grid.Row="3" Margin="0,8,0,12">
-      <CheckBox x:Name="RecipientCheck" Content="Разрешаю передавать события из этой папки указанному получателю" IsEnabled="False" ToolTip="Клиент будет отправлять события по мере записи журнала. Проверьте адрес выше. При смене папки или адреса согласие требуется заново."/>
+      <CheckBox x:Name="RecipientCheck" Content="Разрешаю передавать события из этой папки указанному получателю" ToolTip="Клиент будет отправлять события по мере записи журнала. Проверьте адрес выше. При смене папки или адреса согласие требуется заново."/>
     </StackPanel>
     <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,0,0,14">
-      <Button x:Name="CheckButton" Content="Проверить" Click="CheckClick"/>
       <Button x:Name="StartButton" Content="Запустить" Click="StartClick" Background="#2459B5" Foreground="White"/>
       <Button x:Name="PauseButton" Content="Пауза" Click="PauseClick" Visibility="Collapsed" Background="#2459B5" Foreground="White"/>
       <Button x:Name="MoreButton" Content="Ещё ▾" Click="MoreClick"><Button.ContextMenu><ContextMenu><MenuItem x:Name="SendButton" Header="Отправить сейчас" Click="SendClick"/><MenuItem x:Name="OpenButton" Header="Открыть сайт" Click="OpenClick"/><MenuItem x:Name="RetryButton" Header="Повторить выбранное" Click="RetryClick"/><MenuItem x:Name="UpdateButton" Header="Проверить обновления" Click="UpdateClick"/></ContextMenu></Button.ContextMenu></Button>
     </StackPanel>
-    <StackPanel Grid.Row="5" Margin="0,0,0,10"><TextBlock x:Name="StatusText" Text="На паузе. Укажите параметры и нажмите «Проверить»." TextWrapping="Wrap" FontWeight="SemiBold"/><TextBlock x:Name="LastContactText" Text="Последняя успешная связь: нет" Foreground="#56657B" Margin="0,4,0,0"/><TextBlock x:Name="UpdateStatusText" Foreground="#56657B" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" Margin="0,4,0,0"/></StackPanel>
+    <StackPanel Grid.Row="5" Margin="0,0,0,10"><TextBlock x:Name="StatusText" Text="На паузе. Укажите папку и получателя, подтвердите передачу и нажмите «Запустить»." TextWrapping="Wrap" FontWeight="SemiBold"/><TextBlock x:Name="LastContactText" Text="Последняя успешная связь: нет" Foreground="#56657B" Margin="0,4,0,0"/><TextBlock x:Name="UpdateStatusText" Foreground="#56657B" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" Margin="0,4,0,0"/></StackPanel>
     <DataGrid Grid.Row="6" x:Name="QueueGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EDF1F7" HeadersVisibility="Column" Background="White" BorderBrush="#C6D1E0" RowHeight="30" EnableRowVirtualization="True">
       <DataGrid.Columns><DataGridTextColumn Header="Файл" Binding="{Binding Path}" Width="*" MinWidth="150" ElementStyle="{StaticResource FileText}"/><DataGridTextColumn Header="Состояние" Binding="{Binding State}" Width="210" ElementStyle="{StaticResource QueueText}"/><DataGridTextColumn Header="Передано" Binding="{Binding Progress}" Width="175" ElementStyle="{StaticResource ProgressText}"/></DataGrid.Columns>
       <DataGrid.RowStyle><Style TargetType="DataGridRow"><Setter Property="ToolTip" Value="{Binding Details}"/></Style></DataGrid.RowStyle>
