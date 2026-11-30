@@ -24,26 +24,37 @@ public static class LogScanner
         return log.StartsWithUtf8Marker();
     }
 
-    internal static IEnumerable<LocalFile> Enumerate(string root)
+    internal static IEnumerable<LocalFile> Enumerate(string root, CancellationToken ct = default, Action<int>? progress = null)
     {
+        ct.ThrowIfCancellationRequested();
         if (!Directory.Exists(root)) throw new DirectoryNotFoundException("Каталог не найден или недоступен.");
-        return Walk(Path.GetFullPath(root), 0);
+        var directory = new DirectoryInfo(Path.GetFullPath(root));
+        int count = 0;
+        return Walk(directory, 0);
 
-        IEnumerable<LocalFile> Walk(string directory, int depth)
+        IEnumerable<LocalFile> Walk(DirectoryInfo current, int depth)
         {
+            ct.ThrowIfCancellationRequested();
             if (depth > 8) throw new IOException("Превышена глубина каталога (8).");
-            EnsureNoReparse(directory);
-            foreach (var path in Directory.EnumerateFiles(directory))
+            EnsureNoReparse(current.FullName);
+            foreach (var entry in current.EnumerateFileSystemInfos())
             {
-                var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+                ct.ThrowIfCancellationRequested();
+                if (entry is DirectoryInfo child)
+                {
+                    foreach (var file in Walk(child, depth + 1)) yield return file;
+                    continue;
+                }
+                var relative = Path.GetRelativePath(directory.FullName, entry.FullName).Replace('\\', '/');
                 if (!IsLogPath(relative)) continue;
-                EnsureNoReparse(path);
-                var info = new FileInfo(path);
-                if (info.Length == 0) continue;
-                yield return new(relative, info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks);
+                var info = (FileInfo)entry;
+                // При открытом файле 1С размер из листинга каталога может отставать от фактического.
+                info.Refresh();
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Ссылки и точки повторного анализа в исходном пути запрещены.");
+                progress?.Invoke(++count);
+                if (info.Length != 0) yield return new(relative, info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks);
             }
-            foreach (var child in Directory.EnumerateDirectories(directory))
-                foreach (var file in Walk(child, depth + 1)) yield return file;
         }
     }
 

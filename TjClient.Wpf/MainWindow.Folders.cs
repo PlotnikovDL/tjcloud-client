@@ -47,62 +47,19 @@ public partial class MainWindow
             FolderBox.Text = profile.Folder;
             RefreshFolderList();
             loading = false;
-            InvalidateCheck(true);
+            InvalidateConsent();
             QueueGrid.ItemsSource = null;
             TotalText.Text = "всего 0";
-            StatusText.Text = folders.Count == 0 ? "Добавьте папку технологического журнала." : "Проверьте папки и подтвердите отправку.";
+            StatusText.Text = folders.Count == 0 ? "Добавьте папку технологического журнала." : "Подтвердите передачу из выбранных папок и нажмите «Запустить».";
         }
         catch (Exception error) { OperationFailed(error); }
     }
 
-    private (List<QueueRow> Rows, bool Initialized) PreviewFolders(ClientProfile candidate, CancellationToken ct)
-    {
-        var rows = new List<QueueRow>();
-        bool initialized = false;
-        foreach (var folder in candidate.Folders)
-        {
-            ct.ThrowIfCancellationRequested();
-            try
-            {
-                using var access = FolderAccess.Open(folder);
-                var snapshot = access.Read(() =>
-                {
-                    var files = LogScanner.Scan(folder.Path);
-                    foreach (var file in files)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        using var reader = new LockedLog(folder.Path, file, growing: true);
-                    }
-                    return files;
-                });
-                using var queue = OpenQueue(candidate with { Folder = folder.Path });
-                initialized |= queue.Initialized;
-                var preview = queue.Initialized ? queue.PreviewPeriod(snapshot, candidate.Mode, candidate.Since)
-                    : PreviewPlan.Select(candidate, snapshot).Select(x => new QueueItem(x)).ToList();
-                rows.AddRange(RowsForFolder(preview, folder.Path, candidate.Folders.Count > 1));
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                throw new InvalidOperationException($"Не удалось прочитать папку {folder.Path}. Проверьте путь и права доступа.");
-            }
-        }
-        return (rows, initialized);
-    }
-
-    private void ConfirmFolders(ClientProfile selected)
-    {
-        foreach (var folder in selected.Folders)
-        {
-            using var access = FolderAccess.Open(folder);
-            using var queue = OpenQueue(selected with { Folder = folder.Path });
-            access.Read(() => queue.ConfirmObservation(folder.Path, selected.Mode, selected.Since));
-        }
-    }
-
-    private async Task<string?[]> DeliverFolders(ClientProfile active, CancellationToken ct)
+    private async Task<string?[]> DeliverFolders(ClientProfile active, CancellationToken ct, CollectorStatus? verified)
     {
         var folders = active.Folders;
         var rows = new IReadOnlyList<QueueRow>[folders.Count];
+        var scanLines = new string?[folders.Count];
         async Task<string?> Deliver(JournalFolder folder, int index)
         {
             try
@@ -110,8 +67,26 @@ public partial class MainWindow
                 using var access = FolderAccess.Open(folder);
                 using var queue = OpenQueue(active with { Folder = folder.Path });
                 using var api = createClient(active);
-                access.Read(() => queue.BeginObservation(folder.Path, active.Mode, active.Since));
+                var lastScan = System.Diagnostics.Stopwatch.StartNew();
+                void Scanned(int count)
+                {
+                    if (count > 1 && lastScan.ElapsedMilliseconds < 250) return;
+                    lastScan.Restart();
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (ct.IsCancellationRequested || cancellation?.Token != ct) return;
+                        scanLines[index] = $"{folder.Path} - просмотрено файлов: {count}";
+                        StatusText.Text = string.Join(Environment.NewLine, scanLines.Where(line => line != null));
+                    });
+                }
+                Scanned(0);
                 var engine = new ClientEngine(folder.Path, active.SourceId, queue, api, access);
+                engine.ScanProgress += Scanned;
+                if (verified == null)
+                    engine.RecipientVerified += () => Dispatcher.BeginInvoke(() =>
+                    {
+                        if (cancellation?.Token == ct && !ct.IsCancellationRequested) MarkRecipientVerified();
+                    });
                 var lastProgress = DateTimeOffset.MinValue;
                 void Publish()
                 {
@@ -128,7 +103,11 @@ public partial class MainWindow
                     lastProgress = DateTimeOffset.UtcNow;
                     Publish();
                 };
-                try { await engine.Run(ct); }
+                try
+                {
+                    await engine.Run(ct, verified,
+                        () => queue.PrepareObservation(folder.Path, active.Mode, active.Since, ct, Scanned));
+                }
                 finally { Publish(); }
                 return null;
             }

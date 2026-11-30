@@ -16,6 +16,9 @@ if (args.Length == 2 && args[0] == "--unc-scan") return IntegrationHarness.ReadU
 
 if (args.Length == 2 && args[0] == "--smb-account") return TjClient.Wpf.FolderTests.SmbAccount(args[1]);
 
+if (args.Length == 2 && args[0] == "--visual-start") { Directory.CreateDirectory(args[1]); TjClient.Wpf.StartObservationTests.Run(args[1]); return 0; }
+if (args.Length == 2 && args[0] == "--start-network") return TjClient.Wpf.StartObservationTests.Network(args[1]);
+
 var tests = new List<(string Name, Action Run)>
 {
     ("endpoint_rejects_plaintext_and_secret_urls", () =>
@@ -56,6 +59,8 @@ tests.Add(("reconcile_lost_complete_without_original_file", EngineTests.LostComp
 tests.Add(("reconcile_accepted_without_root_still_reports_scan_failure", EngineTests.AcceptedWithoutRoot));
 tests.Add(("reconcile_uploading_still_requires_available_unchanged_source", EngineTests.UploadingWithoutSource));
 tests.Add(("oversize_error_persists_without_blocking_or_automatic_retry", EngineTests.OversizeDoesNotBlock));
+tests.Add(("single_start_large_folder_progress_and_pause", TjClient.Wpf.StartObservationTests.LargeFolder));
+tests.Add(("single_start_invalid_key_and_one_unavailable_folder", TjClient.Wpf.StartObservationTests.InvalidKeyAndUnavailableFolder));
 tests.Add(("wpf_folders_resume_isolate_outage_and_remove", TjClient.Wpf.FolderTests.Multiple));
 tests.Add(("wpf_edit_folder_credentials_and_confirm_target", TjClient.Wpf.FolderTests.EditSelection));
 tests.Add(("folder_account_storage_and_consent", TjClient.Wpf.FolderTests.AccountStorage));

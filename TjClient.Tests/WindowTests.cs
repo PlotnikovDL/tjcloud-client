@@ -105,17 +105,12 @@ public partial class MainWindow
         foreach (int seconds in new[] { 59, 86401, 60, 86400 })
         {
             IntervalBox.Text = seconds.ToString();
-            CheckClick(this, new RoutedEventArgs());
-            await operationsDrained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            RecipientCheck.IsChecked = true;
+            await Start(false);
             if (seconds is 59 or 86401)
-                Assert.True(checkedProfile == null && StatusText.Text.Contains("от 60 до 86 400"));
+                Assert.True(StatusText.Text.Contains("от 60 до 86 400"));
             else
-            {
-                Assert.True(RecipientCheck.IsEnabled);
-                RecipientCheck.IsChecked = true;
-                await Start(false);
                 Assert.Equal(seconds, ProtectedStore.Load<ClientProfile>(settingsPath)!.IntervalSeconds);
-            }
         }
     }
 
@@ -129,12 +124,6 @@ public partial class MainWindow
         EndpointBox.Text = "https://localhost";
         TokenBox.Password = "synthetic";
 
-        async Task Check()
-        {
-            CheckButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            await operationsDrained.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        }
-        await Check();
         RecipientCheck.IsChecked = true;
         await Start(true);
         Assert.True(running && !ModePanel.IsEnabled);
@@ -152,10 +141,10 @@ public partial class MainWindow
         Assert.True(SinceRadio.IsEnabled, "После паузы должен быть доступен исторический режим");
         SinceRadio.IsChecked = true;
         Assert.True(SincePicker.IsEnabled);
-        await Check();
-        Assert.True(!RecipientCheck.IsEnabled && checkedProfile == null, "Для исторического режима нужна дата");
+        RecipientCheck.IsChecked = true;
+        await Start(true);
+        Assert.True(!running && StatusText.Text.Contains("дату"), "Для исторического режима нужна дата");
         SincePicker.SelectedDate = since;
-        await Check();
         Assert.True(RecipientCheck.IsEnabled && RecipientCheck.IsChecked != true);
         Assert.Equal(0, queue.All().Count);
         Assert.Equal(1, server.Registrations);
@@ -230,15 +219,16 @@ public partial class MainWindow
         FolderBox.Text = stateDirectory;
         EndpointBox.Text = server.Address;
         TokenBox.Password = "synthetic";
-        CheckClick(this, new RoutedEventArgs());
+        RecipientCheck.IsChecked = true;
+        StartButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         await server.BodyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(busy);
         Pause();
         var deadline = DateTimeOffset.UtcNow.AddSeconds(2);
         while (busy && DateTimeOffset.UtcNow < deadline) await Task.Delay(25);
-        Assert.True(!busy && CheckButton.IsEnabled, "Пауза должна отменять проверку и освобождать кнопки");
+        Assert.True(!busy && StartButton.IsEnabled, "Пауза должна отменять проверку и освобождать кнопки");
         Assert.True(cancellation == null);
-        Assert.True(checkedProfile == null && RecipientCheck.IsChecked != true);
+        Assert.True(!recipientVerified && !running && profile.ConsentBinding.Length == 0);
         await OversizeRetryRegression(server);
         // Имитация зависшего файлового ввода: выход не должен ждать busy бесконечно.
         SetBusy(true);
