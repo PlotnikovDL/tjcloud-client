@@ -43,7 +43,8 @@ static class UpdateStopTests
             var saved = new ClientProfile { Folder = fixture.Root, Endpoint = "https://localhost", Token = "synthetic",
                 SourceId = 1, Running = false }.Approve();
             ProtectedStore.Save(Path.Combine(fixture.Root, "settings.dpapi"), saved);
-            var window = new MainWindow(fixture.Root, false, _ => throw new Exception("No network expected"));
+            using var collector = new QueueTests.JournalCollector();
+            var window = new MainWindow(fixture.Root, false, collector.Connect);
             try { await window.AssertStartDuringDrain(saved, mode); }
             finally { window.DisposeTestWindow(); }
         }
@@ -108,7 +109,6 @@ public partial class MainWindow
 {
     internal async Task AssertStartDuringDrain(ClientProfile saved, string mode)
     {
-        checkedProfile = saved;
         if (mode == "initialization") Directory.CreateDirectory(Path.Combine(stateDirectory, saved.QueueKey + ".db"));
         using var locked = mode == "save" ? new FileStream(settingsPath, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
         ThreadPool.GetMinThreads(out var minWorker, out var minIo);
@@ -145,7 +145,7 @@ public partial class MainWindow
             Assert.Equal(saved.QueueKey, disk.QueueKey);
             Assert.Equal(saved.ConsentBinding, disk.ConsentBinding);
             using var queue = OpenQueue(profile);
-            Assert.True(queue.Initialized);
+            Assert.Equal(mode == "start", queue.Initialized);
         }
         finally
         {
@@ -217,6 +217,6 @@ public partial class MainWindow
         await Cycle();
         Assert.True(!busy, "Новые Cycle запрещены после готовности");
         Assert.Equal(requests, server.Collector.Registrations);
-        Assert.True(!CheckButton.IsEnabled && !StartButton.IsEnabled && !SendButton.IsEnabled && !RetryButton.IsEnabled);
+        Assert.True(!StartButton.IsEnabled && !SendButton.IsEnabled && !RetryButton.IsEnabled);
     }
 }

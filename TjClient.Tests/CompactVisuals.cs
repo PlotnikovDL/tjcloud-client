@@ -95,19 +95,21 @@ public partial class MainWindow
         }
         Width = 960; Height = 760;
         server.HangStatusBody = true;
-        CheckButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        RecipientCheck.IsChecked = true;
+        StartButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         await server.BodyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(busy && PauseButton.IsVisible && PauseButton.IsEnabled && !StartButton.IsVisible);
         await CaptureLayout(output, "05-check-busy");
         PauseButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         var deadline = DateTimeOffset.UtcNow.AddSeconds(2);
         while (busy && DateTimeOffset.UtcNow < deadline) await Task.Delay(20);
-        Assert.True(!busy && StatusText.Text.Contains("отменена"));
+        Assert.True(!busy && StatusText.Text.Contains("паузе"));
         await CaptureLayout(output, "06-paused-after-cancel");
         server.HangStatusBody = false;
-        CheckButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        RecipientCheck.IsChecked = true;
+        StartButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         while (busy) await Task.Delay(20);
-        Assert.True(checkedProfile != null && RecipientText.Text.EndsWith(" - проверен"));
+        Assert.True(recipientVerified && RecipientText.Text.EndsWith(" - проверен"));
         Assert.True(!RecipientText.Text.Contains(FolderBox.Text) && !RecipientText.Text.Contains("ID"));
         RecipientCheck.IsChecked = true;
         ShowQueue(new[]
@@ -132,7 +134,6 @@ public partial class MainWindow
         SaveVisual(MoreButton.ContextMenu, Path.Combine(output, "08-more-menu.png"), 1);
         MoreButton.ContextMenu.IsOpen = false;
         SettingsExpander.IsExpanded = true;
-        existingQueue = true;
         SetBusy(false);
         await CaptureLayout(output, "09-queue-locked");
         Width = MinWidth; Height = MinHeight;
@@ -145,7 +146,7 @@ public partial class MainWindow
         UpdateLayout();
         Assert.True(QueueGrid.ActualHeight >= 85, "Таблица должна оставаться видимой при раскрытых настройках");
         foreach (var control in new FrameworkElement[] { FolderBox, TokenBox, RecipientText, RecipientCheck,
-            CheckButton, StartButton, PauseButton, MoreButton, QueueGrid, TotalText, LastContactText, SincePicker, StartupBox, ModeCaption })
+            StartButton, PauseButton, MoreButton, QueueGrid, TotalText, LastContactText, SincePicker, StartupBox, ModeCaption })
         {
             if (!control.IsVisible) continue;
             var bounds = control.TransformToAncestor(RootPanel).TransformBounds(new Rect(control.RenderSize));

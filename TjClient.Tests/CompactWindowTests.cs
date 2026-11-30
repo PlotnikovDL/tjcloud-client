@@ -90,6 +90,7 @@ public partial class MainWindow
 {
     internal void AssertCompactSurface()
     {
+        Assert.True(FindName("CheckButton") == null);
         Assert.True(FindName("SettingsExpander") is System.Windows.Controls.Expander, "Настройки должны быть раскрываемыми");
         var expander = (System.Windows.Controls.Expander)FindName("SettingsExpander");
         Assert.True(!expander.IsExpanded);
@@ -106,8 +107,8 @@ public partial class MainWindow
         Assert.True(FindName("SendButton") is System.Windows.Controls.MenuItem && FindName("OpenButton") is System.Windows.Controls.MenuItem && FindName("RetryButton") is System.Windows.Controls.MenuItem);
         Assert.True(StartButton.IsVisible && !PauseButton.IsVisible);
         SetBusy(true);
-        Assert.True(!StartButton.IsVisible && PauseButton.IsVisible && PauseButton.IsEnabled && !CheckButton.IsEnabled);
-        Assert.Equal("Отменить", PauseButton.Content.ToString());
+        Assert.True(!StartButton.IsVisible && PauseButton.IsVisible && PauseButton.IsEnabled && !StartButton.IsEnabled);
+        Assert.Equal("Пауза", PauseButton.Content.ToString());
         SetBusy(false);
         running = true;
         SetBusy(false);
@@ -125,7 +126,7 @@ public partial class MainWindow
         TokenBox.Password = "synthetic";
         Assert.True(!RecipientText.Text.Contains(FolderBox.Text) && !RecipientText.Text.Contains("ID"));
         Assert.True(RecipientText.Text.Contains("https://localhost:19443"));
-        Assert.True(RecipientCheck.IsChecked != true && !RecipientCheck.IsEnabled);
+        Assert.True(RecipientCheck.IsChecked != true && RecipientCheck.IsEnabled);
         var more = (System.Windows.Controls.Button)FindName("MoreButton");
         more.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         Assert.True(more.ContextMenu.IsOpen, "Ещё открывает нативное меню");

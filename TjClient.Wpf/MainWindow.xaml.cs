@@ -26,12 +26,11 @@ public partial class MainWindow : Window
     private readonly System.Drawing.Icon trayIcon;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private ClientProfile profile = new();
-    private ClientProfile? checkedProfile;
+    private bool recipientVerified;
     private CancellationTokenSource? cancellation;
     private bool loading = true, busy, running, exiting;
     private int failures;
     private DateTimeOffset nextCycle;
-    private bool existingQueue;
     private bool updateQuiescing;
     private bool updateDrainFailed;
     private bool startIntentPending;
@@ -77,7 +76,7 @@ public partial class MainWindow : Window
         SetBusy(busy);
         try
         {
-            cancellation?.Cancel();
+            if (!startIntentPending) cancellation?.Cancel();
             await operationsDrained.Task.WaitAsync(timeout, token);
             if (busy || exiting || updateDrainFailed || startIntentPending || token.IsCancellationRequested) throw new OperationCanceledException();
             return true;
@@ -141,21 +140,22 @@ public partial class MainWindow : Window
             if (loading) return;
             profile = profile.ChangeFolder(FolderBox.Text);
             loading = true; NewFilesRadio.IsChecked = true; SincePicker.SelectedDate = null; loading = false;
-            InvalidateCheck(true);
+            InvalidateConsent();
         };
         EndpointBox.TextChanged += (_, _) =>
         {
             if (loading) return;
             profile = profile.ChangeEndpoint(EndpointBox.Text);
             loading = true; TokenBox.Password = ""; loading = false;
-            InvalidateCheck(true);
+            InvalidateConsent();
         };
-        TokenBox.PasswordChanged += (_, _) => InvalidateCheck();
-        IntervalBox.TextChanged += (_, _) => InvalidateCheck();
-        NewFilesRadio.Checked += (_, _) => InvalidateCheck();
-        SinceRadio.Checked += (_, _) => InvalidateCheck();
-        SincePicker.SelectedDateChanged += (_, _) => InvalidateCheck();
+        TokenBox.PasswordChanged += (_, _) => InvalidateConsent();
+        IntervalBox.TextChanged += (_, _) => InvalidateConsent();
+        NewFilesRadio.Checked += (_, _) => InvalidateConsent();
+        SinceRadio.Checked += (_, _) => InvalidateConsent();
+        SincePicker.SelectedDateChanged += (_, _) => InvalidateConsent();
         StartupBox.Click += (_, _) => SetStartup();
+        RecipientCheck.Checked += (_, _) => { if (!loading) SetBusy(busy); };
         RecipientCheck.Unchecked += (_, _) => RevokeConsent();
         using (var iconStream = typeof(MainWindow).Assembly.GetManifestResourceStream("TjCloudClient.Branding.Icon")
             ?? throw new InvalidOperationException("Не найдена иконка приложения."))
@@ -180,18 +180,6 @@ public partial class MainWindow : Window
         timer.Tick += async (_, _) => { if (running && !busy && DateTimeOffset.UtcNow >= nextCycle) await Cycle(); };
         timer.Start();
         loading = false;
-        if (Path.IsPathFullyQualified(profile.Folder))
-        {
-            try
-            {
-                if (File.Exists(Path.Combine(stateDirectory, profile.QueueKey + ".db")))
-                {
-                    using var queue = OpenQueue(profile);
-                    existingQueue = queue.Initialized;
-                }
-            }
-            catch (Exception error) { StatusText.Text = Friendly(error); }
-        }
         SetBusy(false);
         UpdateRecipient();
         ConfigureUpdates(createUpdates, requestUpdateConsent);
@@ -207,12 +195,12 @@ public partial class MainWindow : Window
         };
     }
 
-    private void InvalidateCheck(bool resetQueue = false)
+    private void InvalidateConsent()
     {
         if (loading) return;
-        checkedProfile = null;
-        if (resetQueue) existingQueue = false;
-        RecipientCheck.IsChecked = false; RecipientCheck.IsEnabled = false;
+        recipientVerified = false;
+        startIntentPending = false;
+        RecipientCheck.IsChecked = false;
         UpdateModeAvailability();
         UpdateRecipient();
         profile = profile with { ConsentBinding = "", Running = false };
@@ -222,10 +210,17 @@ public partial class MainWindow : Window
         try
         {
             var endpoint = EndpointPolicy.Parse(EndpointBox.Text.Trim());
-            RecipientText.Text = endpoint.AbsoluteUri + (checkedProfile != null ? " - проверен" : " - не проверен");
+            RecipientText.Text = endpoint.AbsoluteUri + (recipientVerified ? " - проверен" : " - не проверен");
         }
         catch (ArgumentException) { RecipientText.Text = "Адрес недопустим. Укажите HTTPS-адрес без логина и параметров в настройках."; }
     }
+    private void MarkRecipientVerified()
+    {
+        recipientVerified = true;
+        UpdateRecipient();
+        LastContactText.Text = $"Последняя успешная связь: {DateTime.Now:G}";
+    }
+
     private ClientProfile ReadFields()
     {
         if (!int.TryParse(IntervalBox.Text, out var interval) || !ClientProfile.ValidInterval(interval)) throw new InvalidOperationException("Интервал - целое число от 60 до 86 400 секунд.");
@@ -240,82 +235,15 @@ public partial class MainWindow : Window
         var dialog = new OpenFolderDialog { Title = "Выберите папку технологического журнала", Multiselect = false };
         if (dialog.ShowDialog(this) == true) FolderBox.Text = dialog.FolderName;
     }
-    private async void CheckClick(object sender, RoutedEventArgs e)
-    {
-        if (busy || running) return;
-        using var operation = AdmitOperation();
-        if (operation == null) return;
-        SetBusy(true);
-        checkedProfile = null;
-        UpdateRecipient();
-        StatusText.Text = "Проверка подключения и папки технологического журнала...";
-        RecipientCheck.IsChecked = false; RecipientCheck.IsEnabled = false;
-        cancellation = new CancellationTokenSource();
-        var ct = cancellation.Token;
-        try
-        {
-            var candidate = ReadFields();
-            using var api = createClient(candidate);
-            var status = await api.Status(ct);
-            if (status.ProtocolVersion != 1 || status.ChunkBytes is < 1 or > 4194304 || status.SourceId <= 0) throw new InvalidOperationException("Несовместимый протокол сервера.");
-            candidate = candidate with { SourceId = status.SourceId, SourceName = status.SourceName, Running = false, ConsentBinding = "" };
-            var preview = await Task.Run(() => PreviewFolders(candidate, ct), ct);
-            ct.ThrowIfCancellationRequested();
-            existingQueue = preview.Initialized;
-            checkedProfile = candidate;
-            profile = candidate;
-            UpdateRecipient();
-            RecipientCheck.IsEnabled = true;
-            RecipientCheck.IsChecked = false;
-
-            StatusText.Text = "Проверка пройдена. Проверьте список файлов и подтвердите папку и получателя.";
-            LastContactText.Text = $"Последняя успешная связь: {DateTime.Now:G}";
-            DisplayRows(preview.Rows);
-            SaveProfile();
-        }
-        catch (OperationCanceledException) { StatusText.Text = "Проверка отменена. Передача не начиналась."; }
-        catch (Exception error) { OperationFailed(error); }
-        finally { cancellation.Dispose(); cancellation = null; SetBusy(false); }
-    }
     private async void StartClick(object sender, RoutedEventArgs e) => await Start(true);
     private async void SendClick(object sender, RoutedEventArgs e)
     {
-        if (existingQueue && profile.ConsentBinding.Length != 0) await Cycle();
-        else await Start(running);
+        if (profile.ConsentBinding.Length != 0) await Cycle();
+        else await Start(false);
     }
-    private async Task Start(bool schedule)
-    {
-        if (busy) return;
-        using var operation = AdmitOperation();
-        if (operation == null) return;
-        try
-        {
-            if (checkedProfile == null) throw new InvalidOperationException("Сначала нажмите «Проверить».");
-            if (RecipientCheck.IsChecked != true) throw new InvalidOperationException("Подтвердите передачу событий выбранному получателю.");
-            var selected = checkedProfile.Approve() with { Startup = StartupBox.IsChecked == true };
-            selected.RequireConsent();
-            startIntentPending = true;
-            SetBusy(true);
-            cancellation = new CancellationTokenSource();
-            try
-            {
-                await Task.Run(() => ConfirmFolders(selected));
-                existingQueue = true;
-                var confirmed = selected with { Running = schedule && startIntentPending };
-                if (RecipientCheck.IsChecked != true)
-                    confirmed = confirmed with { Running = false, ConsentBinding = "" };
-                SaveProfile(confirmed);
-                profile = confirmed;
-                startIntentPending = false;
-                running = profile.Running;
-                cancellation.Token.ThrowIfCancellationRequested();
-            }
-            finally { cancellation.Dispose(); cancellation = null; SetBusy(false); }
-            await Cycle();
-        }
-        catch (Exception error) { OperationFailed(error); }
-    }
-    private async Task Cycle()
+    private Task Start(bool schedule) => Cycle(schedule);
+
+    private async Task Cycle(bool? startSchedule = null)
     {
         if (busy) return;
         using var operation = AdmitOperation();
@@ -323,38 +251,87 @@ public partial class MainWindow : Window
         SetBusy(true);
         cancellation = new CancellationTokenSource();
         var ct = cancellation.Token;
-        var active = profile;
+        CollectorStatus? verified = null;
         try
         {
-            if (RecipientCheck.IsChecked != true) throw new InvalidOperationException("Согласие на передачу отозвано. Подтвердите папку и получателя.");
+            if (RecipientCheck.IsChecked != true) throw new InvalidOperationException("Подтвердите передачу событий выбранному получателю.");
+            var active = profile;
+
+            if (startSchedule.HasValue)
+            {
+                active = ReadFields();
+                if (active.Mode == InitialMode.ModifiedSince && active.Since == null)
+                    throw new InvalidOperationException("Выберите дату начала.");
+                JournalFolder.Validate(active.Folders);
+                recipientVerified = false;
+                UpdateRecipient();
+                StatusText.Text = "Подключаюсь к получателю...";
+                startIntentPending = true;
+                using var api = createClient(active);
+                verified = await api.Status(ct);
+                ct.ThrowIfCancellationRequested();
+                if (verified.ProtocolVersion != 1 || verified.SourceId <= 0 || verified.ChunkBytes is < 1 or > 4194304 || verified.MaxFileBytes <= 0)
+                    throw new InvalidOperationException("Несовместимый протокол сервера.");
+                if (active.ConsentBinding.Length != 0 && active.SourceId != verified.SourceId)
+                {
+                    InvalidateConsent();
+                    throw new InvalidOperationException("Источник у получателя изменился. Подтвердите передачу заново.");
+                }
+                active = (active with { SourceId = verified.SourceId, SourceName = verified.SourceName, Running = false }).Approve();
+                SaveProfile(active);
+                profile = active;
+                MarkRecipientVerified();
+            }
             active.RequireConsent();
-            StatusText.Text = "Проверка очереди и доставка...";
-            var folderErrors = await DeliverFolders(active, ct);
-            ct.ThrowIfCancellationRequested();
+            StatusText.Text = "Начинаю обход папок...";
+            string?[] folderErrors;
+            try { folderErrors = await DeliverFolders(active, ct, verified); }
+            catch (TransportException error) when (error.Transient && verified != null)
+            {
+                // Позиции чтения уже сохранены. Плановый запуск продолжит передачу после восстановления связи.
+                CommitSchedule();
+                throw;
+            }
+            CommitSchedule();
             if (folderErrors.Any(error => error != null))
             {
                 if (updateQuiescing) updateDrainFailed = true;
-                if (folderErrors.Any(error => error == null)) LastContactText.Text = $"Последняя успешная связь: {DateTime.Now:G}";
                 StatusText.Text = string.Join(Environment.NewLine, folderErrors.Where(error => error != null));
                 return;
             }
             failures = 0;
-            LastContactText.Text = $"Последняя успешная связь: {DateTime.Now:G}";
             StatusText.Text = running ? "Наблюдение включено. После импорта порция исчезнет из очереди." : "Отправка сейчас завершена. Периодическое наблюдение на паузе.";
         }
-        catch (OperationCanceledException) { StatusText.Text = "На паузе. Подтверждённые смещения сохранены."; }
+        catch (OperationCanceledException) { startIntentPending = false; StatusText.Text = "На паузе. Подтверждённые смещения сохранены."; }
         catch (TransportException error) when (error.Transient)
         {
             if (updateQuiescing) updateDrainFailed = true;
+            startIntentPending = false;
             failures++;
             StatusText.Text = error.Message + " Повтор с ограниченной задержкой.";
         }
-        catch (Exception error) { OperationFailed(error, pause: true); }
+        catch (Exception error)
+        {
+            if (verified == null || error is TransportException) startIntentPending = false;
+            if (error is TransportException or InvalidDataException) { recipientVerified = false; UpdateRecipient(); }
+            OperationFailed(error, pause: !startSchedule.HasValue);
+        }
         finally
         {
             cancellation.Dispose(); cancellation = null;
             nextCycle = DateTimeOffset.UtcNow.AddSeconds(Math.Max(profile.IntervalSeconds, failures == 0 ? 0 : Math.Min(900, 5 * Math.Pow(2, Math.Min(failures - 1, 8)))));
             SetBusy(false);
+        }
+
+        void CommitSchedule()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!startSchedule.HasValue) return;
+            var confirmed = profile with { Running = startSchedule.Value };
+            SaveProfile(confirmed);
+            profile = confirmed;
+            running = confirmed.Running;
+            startIntentPending = false;
         }
     }
     private void RevokeConsent()
@@ -447,11 +424,9 @@ public partial class MainWindow : Window
         busy = value;
         SourceSettings.IsEnabled = TransferSettings.IsEnabled = !value && !running && !updateQuiescing;
         UpdateModeAvailability();
-        CheckButton.IsEnabled = !value && !running && !updateQuiescing;
-        StartButton.IsEnabled = !value && !running && !updateQuiescing;
+        StartButton.IsEnabled = !value && !running && !updateQuiescing && RecipientCheck.IsChecked == true;
         StartButton.Visibility = value || running ? Visibility.Collapsed : Visibility.Visible;
         PauseButton.Visibility = value || running ? Visibility.Visible : Visibility.Collapsed;
-        PauseButton.Content = value && !running ? "Отменить" : "Пауза";
         SendButton.IsEnabled = !value && !updateQuiescing;
         RetryButton.IsEnabled = !value && !running && !updateQuiescing;
         tray.Text = running ? "TJ Cloud Client - наблюдение" : "TJ Cloud Client - на паузе";
@@ -503,9 +478,9 @@ public partial class MainWindow : Window
     private async Task Smoke()
     {
         await Task.Delay(500);
-        var ok = TokenBox is System.Windows.Controls.PasswordBox && NewFilesRadio.IsChecked == true && StartupBox.IsChecked == false && CheckButton.IsEnabled;
+        var ok = TokenBox is System.Windows.Controls.PasswordBox && NewFilesRadio.IsChecked == true && StartupBox.IsChecked == false && !StartButton.IsEnabled;
         await Start(true);
-        ok &= !running && StatusText.Text.Contains("Проверить");
+        ok &= !running && StatusText.Text.Contains("Подтвердите");
         loading = false;
         EndpointBox.Text = "https://localhost";
         TokenBox.Password = "synthetic";
