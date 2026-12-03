@@ -363,7 +363,7 @@ public partial class MainWindow : Window
     }
     private async void RetryClick(object sender, RoutedEventArgs e)
     {
-        if (busy || QueueGrid.SelectedItem is not QueueRow row) return;
+        if (busy || running || QueueGrid.SelectedItem is not QueueRow { IsFolder: false } row) return;
         using var operation = AdmitOperation();
         if (operation == null) return;
         try
@@ -428,7 +428,7 @@ public partial class MainWindow : Window
         StartButton.Visibility = value || running ? Visibility.Collapsed : Visibility.Visible;
         PauseButton.Visibility = value || running ? Visibility.Visible : Visibility.Collapsed;
         SendButton.IsEnabled = !value && !updateQuiescing;
-        RetryButton.IsEnabled = !value && !running && !updateQuiescing;
+        UpdateRetryButton();
         tray.Text = running ? "TJ Cloud Client - наблюдение" : "TJ Cloud Client - на паузе";
     }
     private void ShowQueue(IReadOnlyList<QueueItem> items)
@@ -510,13 +510,25 @@ public sealed record QueueRow(string Path, string State, long Offset, long Size,
     public string? Root { get; init; }
     public string Key { get; init; } = Path;
     public long? RangeStart { get; init; }
+    public QueueState Code { get; init; }
+    public bool ShowRoot { get; init; }
+    public bool HasError { get; init; }
+    public int? FolderCount { get; init; }
+    public bool IsFolder => FolderCount.HasValue;
+    public bool Expanded { get; init; }
+    public int Depth { get; init; }
+    public Thickness Indent => new(8 + 17 * Depth, 0, 8, 0);
+    public string Marker => IsFolder ? (Expanded ? "▾" : "▸") : "";
+    public string Name => Path.Length == 0 ? Root ?? "" : System.IO.Path.GetFileName(Path);
+    public string CountLabel => IsFolder ? $"файлов: {FolderCount:N0}" : RangeStart is long start ? $"[{start}, {start + Size})" : "";
+    public string FullPath => System.IO.Path.Combine(Root ?? "", Path.Replace('/', '\\'));
     public string Progress
     {
         get
         {
             var (divisor, unit) = Math.Max(Offset, Size) switch
             {
-                >= 1073741824 => (1073741824d, "ГиБ"),
+                >= 1073741824 when !IsFolder || Size >= 10L * 1073741824 => (1073741824d, "ГиБ"),
                 >= 1048576 => (1048576d, "МиБ"),
                 >= 1024 => (1024d, "КиБ"),
                 _ => (1d, "Б")
@@ -525,5 +537,5 @@ public sealed record QueueRow(string Path, string State, long Offset, long Size,
             return $"{Format(Offset)} / {Format(Size)} {unit}";
         }
     }
-    public string Details => Path + (RangeStart is long start ? $"\nДиапазон байт: [{start}, {start + Size})" : "") + $"\nПередано: {Offset:N0} / {Size:N0} Б" + (Job.Length == 0 ? "" : "\nЗадание: " + Job) + (Error.Length == 0 ? "" : "\n" + Error);
+    public string Details => FullPath + (RangeStart is long start ? $"\nДиапазон байт: [{start}, {start + Size})" : "") + $"\nПередано: {Offset:N0} / {Size:N0} Б" + (Job.Length == 0 ? "" : "\nЗадание: " + Job) + (Error.Length == 0 ? "" : "\n" + Error);
 }
