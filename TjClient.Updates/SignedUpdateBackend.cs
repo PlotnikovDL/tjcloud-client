@@ -262,9 +262,11 @@ public sealed class SignedUpdateBackend : IUpdateBackend
             cancelled.Dispose();
             if (!handedOff || await handoff.AbortAsync())
             {
+                var declined = handoff.CancelledBeforeReady;
                 handedOff = false;
                 handoff.Dispose();
                 pendingHandoff = null;
+                if (declined) throw new System.ComponentModel.Win32Exception(1223);
             }
             else
             {
@@ -338,7 +340,6 @@ public sealed class SignedUpdateBackend : IUpdateBackend
             while (!ready.WaitOne(0))
             {
                 token.ThrowIfCancellationRequested();
-                if (CancelledBeforeReady) throw new System.ComponentModel.Win32Exception(1223);
                 if (stopped.WaitOne(0) || installer is { HasExited: true } || wait.Elapsed > TimeSpan.FromSeconds(30))
                     throw new IOException("Установщик не подтвердил безопасное ожидание.");
                 await Task.Delay(25, token);
@@ -347,7 +348,7 @@ public sealed class SignedUpdateBackend : IUpdateBackend
             if (stopped.WaitOne(0)) throw new IOException("Установщик отказался от обновления.");
         }
         // Код 2 до сигнала Ready означает, что Inno Setup отменил запуск до установки.
-        private bool CancelledBeforeReady => !ready.WaitOne(0) && installer is { HasExited: true, ExitCode: 2 };
+        internal bool CancelledBeforeReady => !ready.WaitOne(0) && installer is { HasExited: true, ExitCode: 2 };
 
         internal bool AbortConfirmed => stopped.WaitOne(0) || CancelledBeforeReady;
         internal Task WaitForExitAsync() => installer!.WaitForExitAsync();
