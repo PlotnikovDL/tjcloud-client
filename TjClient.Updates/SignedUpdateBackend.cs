@@ -6,6 +6,7 @@ namespace TjClient.Updates;
 
 public interface IUpdateLifetime
 {
+    Task<bool> ConfirmAsync(string installed, string available, CancellationToken token);
     Task<bool> PrepareAsync(CancellationToken token);
     Task ResumeAsync();
     Task CloseAsync();
@@ -72,12 +73,21 @@ public sealed class SignedUpdateBackend : IUpdateBackend
                 return UpdateOutcome.Failed;
             var item = SelectUpdate(feed);
             if (item == null) return UpdateOutcome.UpToDate;
+            var accepted = await lifetime.ConfirmAsync(installedVersion, item.Version!, token);
+            token.ThrowIfCancellationRequested();
+            if (!accepted) return UpdateOutcome.Postponed;
             Directory.CreateDirectory(directory);
+            var declinedInWindows = false;
             using var sparkle = new ApplicationSparkle(FeedUrl, Checker(), async installerPath =>
             {
                 token.ThrowIfCancellationRequested();
                 if (!prepared) throw new InvalidOperationException("Нет разрешения на выход для обновления.");
-                await HandoffAsync(installerPath, token);
+                try { await HandoffAsync(installerPath, token); }
+                catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223)
+                {
+                    declinedInWindows = true;
+                    return;
+                }
                 closed = true;
                 handoffComplete = true;
             })
@@ -89,7 +99,7 @@ public sealed class SignedUpdateBackend : IUpdateBackend
                 CustomInstallerArguments = InstallerArguments,
                 CheckServerFileName = false,
                 TmpDownloadFilePath = directory,
-                TmpDownloadFileNameWithExtension = "update-" + Guid.NewGuid().ToString("N") + ".exe",
+                TmpDownloadFileNameWithExtension = $"TJCloudClient-{item.Version}-setup-{System.Security.Cryptography.RandomNumberGenerator.GetHexString(12)}.exe",
                 LogWriter = null
             };
             var downloaded = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -121,6 +131,7 @@ public sealed class SignedUpdateBackend : IUpdateBackend
             var verified = await downloaded.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
             token.ThrowIfCancellationRequested();
             await sparkle.InstallUpdate(item, verified); // fresh signature verification AFTER PreparingToExitAsync
+            if (declinedInWindows) return UpdateOutcome.Postponed;
             if (closed) return UpdateOutcome.InstallerLaunched;
             return installFailed ? UpdateOutcome.Failed : UpdateOutcome.Deferred;
         }
@@ -251,12 +262,41 @@ public sealed class SignedUpdateBackend : IUpdateBackend
             cancelled.Dispose();
             if (!handedOff || await handoff.AbortAsync())
             {
+                var declined = handoff.CancelledBeforeReady;
                 handedOff = false;
                 handoff.Dispose();
                 pendingHandoff = null;
+                if (declined) throw new System.ComponentModel.Win32Exception(1223);
             }
-            // If acknowledgement is missing, retain signalled abort handles and stay quiescent.
+            else
+            {
+                // Пользователь может ответить на запрос Windows уже после тайм-аута.
+                _ = ResumeAfterInstallerExitAsync(handoff, path);
+            }
             throw;
+        }
+    }
+
+    private async Task ResumeAfterInstallerExitAsync(InstallerHandoff handoff, string path)
+    {
+        try
+        {
+            await handoff.WaitForExitAsync();
+            await serial.WaitAsync();
+            try
+            {
+                if (!handoff.AbortConfirmed) return;
+                await lifetime.ResumeAsync();
+                handoff.Dispose();
+                pendingHandoff = null;
+                handedOff = false;
+                File.Delete(path);
+            }
+            finally { serial.Release(); }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException or InvalidOperationException)
+        {
+            // При завершении клиента его окно или временный файл уже могут быть недоступны.
         }
     }
 
@@ -300,13 +340,19 @@ public sealed class SignedUpdateBackend : IUpdateBackend
             while (!ready.WaitOne(0))
             {
                 token.ThrowIfCancellationRequested();
-                if (stopped.WaitOne(0) || wait.Elapsed > TimeSpan.FromSeconds(30))
+                if (stopped.WaitOne(0) || installer is { HasExited: true } || wait.Elapsed > TimeSpan.FromSeconds(30))
                     throw new IOException("Установщик не подтвердил безопасное ожидание.");
                 await Task.Delay(25, token);
             }
             token.ThrowIfCancellationRequested();
             if (stopped.WaitOne(0)) throw new IOException("Установщик отказался от обновления.");
         }
+        // Код 2 до сигнала Ready означает, что Inno Setup отменил запуск до установки.
+        internal bool CancelledBeforeReady => !ready.WaitOne(0) && installer is { HasExited: true, ExitCode: 2 };
+
+        internal bool AbortConfirmed => stopped.WaitOne(0) || CancelledBeforeReady;
+        internal Task WaitForExitAsync() => installer!.WaitForExitAsync();
+
         internal void Commit()
         {
             if (stopped.WaitOne(0)) throw new IOException("Установщик отказался от обновления.");
@@ -317,7 +363,7 @@ public sealed class SignedUpdateBackend : IUpdateBackend
         {
             abort.Set();
             var wait = Stopwatch.StartNew();
-            while (!stopped.WaitOne(0))
+            while (!AbortConfirmed)
             {
                 if (wait.Elapsed > TimeSpan.FromSeconds(5)) return false;
                 await Task.Delay(25);

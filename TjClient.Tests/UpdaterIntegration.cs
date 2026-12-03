@@ -179,7 +179,7 @@ internal static class UpdaterIntegration
                 var stage = "WINDOW";
                 MainWindow? window = null;
                 UpdateCoordinator? coordinator = null;
-                var observed = new ObservedLifetime(root, () => window!);
+                var observed = new ObservedLifetime(root, config.TargetVersion, () => window!);
                 window = new MainWindow(FileAt(root, "state"), false,
                     p => new CollectorClient(p.Endpoint, p.Token, collectorHttp),
                     (directory, _) => coordinator = CreateCoordinator(directory, Version, config.PublicKey, observed, updateHttp),
@@ -286,9 +286,20 @@ internal static class UpdaterIntegration
     internal static UpdateCoordinator CreateCoordinator(string directory, string version, string key, IUpdateLifetime lifetime,
         HttpClient http) => new UpdateCoordinator(directory, () =>
             new SignedUpdateBackend(directory, version, key, lifetime, http, launch: null));
-    private sealed class ObservedLifetime(string root, Func<MainWindow> getWindow) : IUpdateLifetime
+    private sealed class ObservedLifetime(string root, string targetVersion, Func<MainWindow> getWindow) : IUpdateLifetime
     {
         public int Prepared, Closed;
+        public Task<bool> ConfirmAsync(string installed, string available, CancellationToken token)
+        {
+            Require(installed == Version && available == targetVersion, "OFFER_VERSIONS");
+            var window = getWindow();
+            window.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                var dialog = Application.Current.Windows.OfType<UpdateOffer>().Single();
+                dialog.UpdateNow.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            }));
+            return ((IUpdateLifetime)window).ConfirmAsync(installed, available, token);
+        }
         public async Task<bool> PrepareAsync(CancellationToken token)
         {
             Prepared++;

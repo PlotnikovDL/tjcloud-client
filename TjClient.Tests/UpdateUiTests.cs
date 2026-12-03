@@ -7,6 +7,49 @@ namespace TjClient.Wpf;
 
 static class UpdateUiTests
 {
+    public static void Offer() => CompactWindowTests.InSta(async () =>
+    {
+        using var fixture = new Fixture();
+        var window = new MainWindow(fixture.Root, false) { ShowActivated = false };
+        try
+        {
+            window.Show();
+            foreach (var decision in new[] { "later", "close", "install" })
+            {
+                var interact = window.Dispatcher.InvokeAsync(() =>
+                {
+                    var dialog = window.OwnedWindows.OfType<UpdateOffer>().Single();
+                    Assert.Equal("1.0.8", dialog.InstalledVersion.Text);
+                    Assert.Equal("1.0.9", dialog.AvailableVersion.Text);
+                    var output = Environment.GetEnvironmentVariable("TJ_UPDATE_OFFER_VISUAL");
+                    if (decision == "later" && !string.IsNullOrEmpty(output))
+                    {
+                        var panel = (FrameworkElement)dialog.Content;
+                        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(
+                            (int)Math.Ceiling(panel.ActualWidth), (int)Math.Ceiling(panel.ActualHeight), 96, 96,
+                            System.Windows.Media.PixelFormats.Pbgra32);
+                        bitmap.Render(panel);
+                        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+                        using var file = File.Create(output);
+                        encoder.Save(file);
+                    }
+                    if (decision == "close") dialog.Close();
+                    else
+                    {
+                        var button = decision == "install" ? dialog.UpdateNow : dialog.Later;
+                        var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(button);
+                        ((System.Windows.Automation.Provider.IInvokeProvider)peer).Invoke();
+                    }
+                }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                var confirmed = await ((IUpdateLifetime)window).ConfirmAsync("1.0.8", "1.0.9", CancellationToken.None);
+                await interact;
+                Assert.Equal(decision == "install", confirmed);
+            }
+        }
+        finally { window.DisposeTestWindow(); }
+    });
+
     public static void ProductionWiring() => CompactWindowTests.InSta(() =>
     {
         using var fixture = new Fixture();
