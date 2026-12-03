@@ -136,7 +136,8 @@ static class RuntimeRegressionTests
         Assert.Equal(0, child.ExitCode);
         }
         Console.WriteLine("HARMLESS_ARGV preserved spaces ! % &; abort acknowledgement observed");
-        foreach (var mode in new[] { "close-failure", "late-cancel", "no-ack", "late-ack" })
+        // Без подтверждения события установщика остаются заняты до выхода тестового процесса.
+        foreach (var mode in new[] { "close-failure", "late-cancel", "late-ack", "no-ack" })
         {
             var state = Path.Combine(fixture.Root, mode + " !TJ_RUNTIME_UNSET! %TJ_RUNTIME_UNSET% & path");
             var download = Path.Combine(state, "updates");
