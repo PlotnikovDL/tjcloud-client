@@ -122,10 +122,39 @@ static class SignedUpdateTests
         Assert.Equal(3, feed.Requests);
     });
 
+    public static void PostponeAndRetry() => TjClient.Wpf.CompactWindowTests.InSta(async () =>
+    {
+        using var fixture = new Fixture();
+        using var feed = new Feed();
+        using var http = new HttpClient(feed);
+        var lifetime = new Lifetime { Accept = false };
+        var launches = 0;
+        using var backend = new SignedUpdateBackend(fixture.Root, "0.9.0", feed.PublicKey, lifetime, http, path =>
+        {
+            Assert.True(Path.GetFileName(path).StartsWith("TJCloudClient-1.0.0-setup", StringComparison.Ordinal));
+            launches++;
+            return Task.CompletedTask;
+        });
+        Assert.Equal(UpdateOutcome.Postponed, await backend.CheckAsync(CancellationToken.None));
+        Assert.Equal(("0.9.0", "1.0.0"), lifetime.Offer);
+        Assert.Equal(2, feed.Requests);
+        Assert.Equal(0, lifetime.Prepared + lifetime.Closed + lifetime.Resumed + launches);
+        lifetime.Accept = true;
+        Assert.Equal(UpdateOutcome.InstallerLaunched, await backend.CheckAsync(CancellationToken.None));
+        Assert.Equal(1, launches);
+    });
+
     internal sealed class Lifetime : IUpdateLifetime
     {
         public int Prepared, Closed, Resumed;
         public bool FailClose;
+        public bool Accept = true;
+        public (string, string) Offer;
+        public Task<bool> ConfirmAsync(string installed, string available, CancellationToken token)
+        {
+            Offer = (installed, available);
+            return Task.FromResult(Accept);
+        }
         public Func<Task<bool>> OnPrepare = () => Task.FromResult(true);
         public async Task<bool> PrepareAsync(CancellationToken token) { Prepared++; return await OnPrepare(); }
         public Task CloseAsync() { Closed++; if (FailClose) throw new IOException("synthetic close failure"); return Task.CompletedTask; }

@@ -95,6 +95,7 @@ public partial class MainWindow : IUpdateLifetime
             {
                 UpdateOutcome.UpToDate when manual => "Установлена актуальная версия клиента.",
                 UpdateOutcome.Failed when manual => "Не удалось проверить обновление или его подпись. Установка не начата.",
+                UpdateOutcome.Postponed => "Обновление отложено. Чтобы вернуться к нему, выберите «Ещё» и «Проверить обновления».",
                 UpdateOutcome.Deferred => "Обновление отложено: клиент пока нельзя безопасно перезапустить.",
                 UpdateOutcome.Cancelled when manual => "Обновление отменено.",
                 UpdateOutcome.InstallerLaunched => "Запущен установщик обновления. Ожидается перезапуск.",
@@ -115,6 +116,25 @@ public partial class MainWindow : IUpdateLifetime
         try { if (updates != null) await updates.DisposeAsync(); }
         catch { /* Shutdown must not turn an updater cleanup error into a process crash. */ }
     }
+    Task<bool> IUpdateLifetime.ConfirmAsync(string installed, string available, CancellationToken token) =>
+        Dispatcher.InvokeAsync(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (exiting) return false;
+            var dialog = new UpdateOffer(installed, available) { Icon = Icon };
+            if (IsVisible && WindowState != WindowState.Minimized)
+            {
+                dialog.Owner = this;
+                dialog.ShowInTaskbar = false;
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+            using var registration = token.Register(() => Dispatcher.InvokeAsync(() =>
+            {
+                if (dialog.IsVisible) dialog.Close();
+            }));
+            return dialog.ShowDialog() == true;
+        }).Task;
+
     Task<bool> IUpdateLifetime.PrepareAsync(CancellationToken token) => Dispatcher.InvokeAsync(async () =>
     {
         SetUpdateStatus("Обновление загружено. Безопасная остановка передачи...");

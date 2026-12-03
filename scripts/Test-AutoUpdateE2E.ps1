@@ -173,7 +173,7 @@ foreach ($scenario in @('running', 'paused', 'tampered')) {
         while ([DateTime]::UtcNow -lt $deadline -and -not (Test-Path -LiteralPath $terminalReport)) {
             if ((Test-Path -LiteralPath (Join-Path $case 'client-failure.json')) -or $server.HasExited) { throw 'Child failed. See safe failure stage report.' }
             # Observe only executable paths in this owned update directory, never kill by process name.
-            foreach ($process in Get-CimInstance Win32_Process -Filter "Name LIKE 'update-%.exe'") {
+            foreach ($process in Get-CimInstance Win32_Process -Filter "Name LIKE 'TJCloudClient-%-setup-%.exe'") {
                 if ($process.ExecutablePath -and $process.ExecutablePath.StartsWith([IO.Path]::GetFullPath((Join-Path $case 'state/updates')) + '\', [StringComparison]::OrdinalIgnoreCase)) {
                     [void]$installerPids.Add([int]$process.ProcessId)
                     if ($null -eq $updateInstaller) {
