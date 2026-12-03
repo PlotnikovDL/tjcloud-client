@@ -6,6 +6,7 @@ using TjClient.Updates;
 static class RuntimeRegressionTests
 {
     public static void ShellFreeArguments() => ExerciseHandoff(null);
+    public static void CancelElevation() => ExerciseHandoff("cancel-elevation");
     public static void TerminalBeforeReady() => ExerciseHandoff("before-ready");
     public static void TerminalBeforeCommit() => ExerciseHandoff("before-commit");
 
@@ -35,6 +36,7 @@ static class RuntimeRegressionTests
             using var stopped = EventWaitHandle.OpenExisting(prefix + "Stopped");
             using var parent = Process.GetProcessById(int.Parse(pid));
             if (parent.StartTime.ToUniversalTime().ToFileTimeUtc().ToString() != start) return 2;
+            if (File.Exists(Path.Combine(AppContext.BaseDirectory, "decline.txt"))) return 2;
             ready.Set();
             if (File.Exists(Path.Combine(AppContext.BaseDirectory, "terminal.txt")))
             {
@@ -50,6 +52,15 @@ static class RuntimeRegressionTests
             }
             if (!abort.WaitOne(TimeSpan.FromSeconds(20))) return 3;
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "aborted.txt"), "no installation, no files copied");
+            if (File.Exists(Path.Combine(AppContext.BaseDirectory, "lateack.txt")))
+            {
+                var deadline = Stopwatch.StartNew();
+                while (!File.Exists(Path.Combine(AppContext.BaseDirectory, "continue.txt")))
+                {
+                    if (deadline.Elapsed > TimeSpan.FromSeconds(15)) return 5;
+                    Thread.Sleep(25);
+                }
+            }
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "noack.txt"))) stopped.Set();
             return 0;
             """);
@@ -85,12 +96,12 @@ static class RuntimeRegressionTests
             var outcome = await coordinator.CheckAsync();
             Console.WriteLine($"TERMINAL {terminalBoundary} outcome={outcome} launches={lifetime.Launches} closeAttempts={lifetime.CloseAttempts} closed={lifetime.Closed} resumed={lifetime.Resumed}");
             Assert.True(ReferenceEquals(backend.AuthorizeHandoff?.Target, coordinator), "Production authorization must be connected");
-            Assert.Equal(UpdateOutcome.Failed, outcome);
+            Assert.Equal(terminalBoundary == "cancel-elevation" ? UpdateOutcome.Postponed : UpdateOutcome.Failed, outcome);
             Assert.Equal(1, lifetime.Launches);
-            Assert.Equal(terminalBoundary == "before-ready" ? 0 : 1, lifetime.CloseAttempts);
+            Assert.Equal(terminalBoundary == "before-commit" ? 1 : 0, lifetime.CloseAttempts);
             Assert.Equal(0, lifetime.Closed);
             Assert.Equal(1, lifetime.Resumed);
-            Assert.True(!Directory.EnumerateFiles(download, "update-*.exe").Any(), "Failed handoff payload cleanup did not finish");
+            Assert.True(!Directory.EnumerateFiles(download, "*.exe").Any(), "Failed handoff payload cleanup did not finish");
             }
             finally
             {
@@ -125,7 +136,7 @@ static class RuntimeRegressionTests
         Assert.Equal(0, child.ExitCode);
         }
         Console.WriteLine("HARMLESS_ARGV preserved spaces ! % &; abort acknowledgement observed");
-        foreach (var mode in new[] { "close-failure", "late-cancel", "no-ack" })
+        foreach (var mode in new[] { "close-failure", "late-cancel", "no-ack", "late-ack" })
         {
             var state = Path.Combine(fixture.Root, mode + " !TJ_RUNTIME_UNSET! %TJ_RUNTIME_UNSET% & path");
             var download = Path.Combine(state, "updates");
@@ -135,6 +146,13 @@ static class RuntimeRegressionTests
             using var lifetime = new FaultLifetime(output, download, mode, cancel);
             using var backend = new SignedUpdateBackend(state, "0.9.0", feed.PublicKey, lifetime, http, null);
             Assert.Equal(mode == "late-cancel" ? UpdateOutcome.Cancelled : UpdateOutcome.Failed, await backend.CheckAsync(cancel.Token));
+            if (mode == "late-ack")
+            {
+                Assert.Equal(0, lifetime.Resumed);
+                File.WriteAllText(Path.Combine(download, "continue.txt"), "allow final acknowledgement");
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while (Directory.EnumerateFiles(download, "*.exe").Any()) await Task.Delay(25, deadline.Token);
+            }
             Assert.Equal(mode == "no-ack" ? 0 : 1, lifetime.Resumed);
             Assert.True(lifetime.Child != null);
             Assert.True(await Task.Run(() => lifetime.Child!.WaitForExit(5000)), "Harmless backend child did not terminate");
@@ -146,7 +164,7 @@ static class RuntimeRegressionTests
                 Assert.Equal(requests, feed.Requests);
                 Assert.Equal(0, lifetime.Resumed);
             }
-            else Assert.True(!Directory.EnumerateFiles(download, "update-*.exe").Any(), "Failed handoff payload cleanup did not finish");
+            else Assert.True(!Directory.EnumerateFiles(download, "*.exe").Any(), "Failed handoff payload cleanup did not finish");
             Console.WriteLine("HARMLESS_BACKEND " + mode + (mode == "no-ack" ? " no Resume or second launch without acknowledgement" : " acknowledged abort before Resume"));
         }
     }
@@ -156,11 +174,12 @@ static class RuntimeRegressionTests
         public int Closed, Resumed, CloseAttempts, Launches;
         private Process? child;
         private bool terminalConfirmed;
+        public Task<bool> ConfirmAsync(string installed, string available, CancellationToken token) => Task.FromResult(true);
         public Task<bool> PrepareAsync(CancellationToken token)
         {
             foreach (var file in Directory.GetFiles(helper).Where(x => x.EndsWith(".dll") || x.EndsWith(".runtimeconfig.json") || x.EndsWith(".deps.json")))
                 File.Copy(file, Path.Combine(download, Path.GetFileName(file)));
-            File.WriteAllText(Path.Combine(download, "terminal.txt"), "synthetic terminal rejection");
+            File.WriteAllText(Path.Combine(download, boundary == "cancel-elevation" ? "decline.txt" : "terminal.txt"), "synthetic rejection");
             return Task.FromResult(true);
         }
         private async Task WaitForFile(string name)
@@ -174,6 +193,7 @@ static class RuntimeRegressionTests
             launch();
             Launches++;
             await WaitForFile("child.txt");
+            if (boundary == "cancel-elevation") return;
             child = Process.GetProcessById(int.Parse(File.ReadAllText(Path.Combine(download, "child.txt"))));
             _ = child.Handle;
             if (boundary == "before-ready") await Reject();
@@ -204,6 +224,7 @@ static class RuntimeRegressionTests
         }
         public Task ResumeAsync()
         {
+            if (boundary == "cancel-elevation") { Resumed++; return Task.CompletedTask; }
             Assert.True(terminalConfirmed, "Resume requires confirmed Ready and terminal Stopped");
             Resumed++;
             return Task.CompletedTask;
@@ -220,8 +241,10 @@ static class RuntimeRegressionTests
     {
         public int Resumed;
         public Process? Child;
+        public Task<bool> ConfirmAsync(string installed, string available, CancellationToken token) => Task.FromResult(true);
         public Task<bool> PrepareAsync(CancellationToken token)
         {
+            if (mode == "late-ack") File.WriteAllText(Path.Combine(download, "lateack.txt"), "synthetic delayed acknowledgement");
             if (mode == "no-ack") File.WriteAllText(Path.Combine(download, "noack.txt"), "synthetic withheld acknowledgement");
             foreach (var file in Directory.GetFiles(helper).Where(x => x.EndsWith(".dll") || x.EndsWith(".runtimeconfig.json") || x.EndsWith(".deps.json")))
                 File.Copy(file, Path.Combine(download, Path.GetFileName(file)));

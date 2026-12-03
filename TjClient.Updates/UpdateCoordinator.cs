@@ -1,6 +1,6 @@
 namespace TjClient.Updates;
 
-public enum UpdateOutcome { PermissionRequired, UpToDate, InstallerLaunched, Deferred, Failed, Cancelled }
+public enum UpdateOutcome { PermissionRequired, UpToDate, InstallerLaunched, Deferred, Failed, Cancelled, Postponed }
 
 public interface IUpdateBackend : IDisposable
 {

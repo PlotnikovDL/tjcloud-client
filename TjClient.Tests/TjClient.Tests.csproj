@@ -16,6 +16,8 @@
     <Compile Include="../TjClient.Wpf/MainWindow.xaml.cs" Link="MainWindow.xaml.cs" />
     <Compile Include="../TjClient.Wpf/App.xaml.cs" Link="App.xaml.cs" />
     <Compile Include="../TjClient.Wpf/Updates/MainWindow.Updates.cs" Link="MainWindow.Updates.cs" />
+    <Page Include="../TjClient.Wpf/Updates/UpdateOffer.xaml" Link="Updates/UpdateOffer.xaml" />
+    <Compile Include="../TjClient.Wpf/Updates/UpdateOffer.xaml.cs" Link="Updates/UpdateOffer.xaml.cs" />
     <Compile Include="../TjClient.Wpf/Updates/UpdateProduction.cs" Link="UpdateProduction.cs" />
     <EmbeddedResource Include="../TjClient.Wpf/Updates/UpdatePublicKey.txt" LogicalName="TjCloudClient.Updates.PublicKey" />
     <EmbeddedResource Include="../TjClient.Wpf/Assets/tjcloud-client.ico" LogicalName="TjCloudClient.Branding.Icon" />
