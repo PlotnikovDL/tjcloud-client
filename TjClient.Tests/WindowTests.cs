@@ -195,7 +195,7 @@ public partial class MainWindow
         server.Intercept = null;
         server.State = "imported";
         ShowQueue(queue.All());
-        QueueGrid.SelectedIndex = 0;
+        SelectQueueFileForRetry();
         await ClickRetryWithAnswer(true);
         Assert.Equal(0, queue.All().Count);
         Assert.Equal(1, server.Registrations);
@@ -208,7 +208,7 @@ public partial class MainWindow
         Assert.Equal(QueueState.ImportStatusUnavailable, legacy.State);
         Assert.Equal(accepted.Offset, legacy.Offset);
         ShowQueue([legacy]);
-        QueueGrid.SelectedIndex = 0;
+        SelectQueueFileForRetry();
         RetryButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
         Assert.True(StatusText.Text.Contains("задание 7"));
         await Cycle();
@@ -261,20 +261,27 @@ public partial class MainWindow
             Assert.Equal(QueueState.Error, queue.All().Single().State);
             ShowQueue(queue.All());
         }
+        SelectQueueFileForRetry();
         Assert.True(RetryButton.IsEnabled);
         server.Collector.MaxFileBytes = 100000;
         await Cycle();
         Assert.Equal(0, server.Collector.Registrations);
-        QueueGrid.SelectedIndex = 0;
+        SelectQueueFileForRetry();
         await ClickRetryWithAnswer(false);
         using (var queue = OpenQueue(profile)) Assert.Equal(QueueState.Error, queue.All().Single().State);
         File.Delete(path);
-        QueueGrid.SelectedIndex = 0;
+        SelectQueueFileForRetry();
         await ClickRetryWithAnswer(true);
         using (var queue = OpenQueue(profile)) Assert.Equal(QueueState.Delivered, queue.All().Single().State);
         Assert.Equal(1, server.Collector.Registrations);
         Assert.Equal(1, server.Collector.Completions);
     }
+    private void SelectQueueFileForRetry()
+    {
+        ErrorsOnly.IsChecked = true;
+        QueueGrid.SelectedItem = QueueGrid.Items.Cast<QueueRow>().Single(x => !x.IsFolder);
+    }
+
     private async Task ClickRetryWithAnswer(bool yes)
     {
         var threadId = DialogAnswer.CurrentThreadId();

@@ -102,7 +102,7 @@ public partial class MainWindow
         Assert.True(FindName("FinishedCheck") == null && RecipientCheck.IsVisible);
         Assert.True(RecipientCheck.ToolTip?.ToString()?.Contains("события") == true);
         Assert.Equal(3, QueueGrid.Columns.Count);
-        Assert.Equal("Файл", QueueGrid.Columns[0].Header.ToString());
+        Assert.Equal("Папка или файл", QueueGrid.Columns[0].Header.ToString());
         Assert.Equal("Передано", QueueGrid.Columns[2].Header.ToString());
         Assert.True(FindName("SendButton") is System.Windows.Controls.MenuItem && FindName("OpenButton") is System.Windows.Controls.MenuItem && FindName("RetryButton") is System.Windows.Controls.MenuItem);
         Assert.True(StartButton.IsVisible && !PauseButton.IsVisible);

@@ -13,6 +13,7 @@
     <Compile Include="../TjClient.Wpf/FolderEditor.xaml.cs" Link="FolderEditor.xaml.cs" />
     <Page Include="../TjClient.Wpf/MainWindow.xaml" Link="MainWindow.xaml" />
     <Compile Include="../TjClient.Wpf/MainWindow.Folders.cs" Link="MainWindow.Folders.cs" />
+    <Compile Include="../TjClient.Wpf/MainWindow.Queue.cs" Link="MainWindow.Queue.cs" />
     <Compile Include="../TjClient.Wpf/MainWindow.xaml.cs" Link="MainWindow.xaml.cs" />
     <Compile Include="../TjClient.Wpf/App.xaml.cs" Link="App.xaml.cs" />
     <Compile Include="../TjClient.Wpf/Updates/MainWindow.Updates.cs" Link="MainWindow.Updates.cs" />

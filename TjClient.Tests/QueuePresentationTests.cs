@@ -35,7 +35,7 @@ public partial class MainWindow
             UpdateLayout();
             var row = (QueueRow)QueueGrid.Items[0];
             var headers = QueueVisualChildren<System.Windows.Controls.Primitives.DataGridColumnHeader>(QueueGrid).Where(x => x.Column != null).ToList();
-            foreach (var column in QueueGrid.Columns)
+            foreach (var column in QueueGrid.Columns.OfType<DataGridTextColumn>())
             {
                 var text = (TextBlock)column.GetCellContent(row);
                 var header = headers.Single(x => x.Column == column);
@@ -73,7 +73,8 @@ public partial class MainWindow
         foreach (var (offset, size, expected) in examples)
         {
             ShowQueue([new QueueItem(new LocalFile("rphost_1/26112501.log", size, 0, 0), Offset: offset, JobId: 22, Error: "Синтетическая ошибка")]);
-            var row = (QueueRow)QueueGrid.Items[0];
+            if (((QueueRow)QueueGrid.Items[0]).Expanded == false) ToggleQueueFolder((QueueRow)QueueGrid.Items[0]);
+            var row = QueueGrid.Items.Cast<QueueRow>().Single(x => !x.IsFolder);
             Assert.Equal(expected, row.Progress);
             Assert.True(row.Details.Contains($"{offset:N0} / {size:N0} Б"), "Подсказка сохраняет точные байты");
             Assert.True(row.Details.Contains("Задание: 22") && row.Details.Contains("Синтетическая ошибка"));

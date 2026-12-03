@@ -7,8 +7,15 @@
     <Style TargetType="DataGridCell"><Setter Property="BorderThickness" Value="0"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
     <Style TargetType="DataGridColumnHeader"><Setter Property="Padding" Value="8,6"/><Setter Property="Background" Value="#EDF1F7"/><Setter Property="Foreground" Value="#38577C"/></Style>
     <Style x:Key="QueueText" TargetType="TextBlock"><Setter Property="Margin" Value="8,0"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
-    <Style x:Key="FileText" TargetType="TextBlock" BasedOn="{StaticResource QueueText}"><Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="ToolTip" Value="{Binding Path}"/></Style>
     <Style x:Key="ProgressText" TargetType="TextBlock" BasedOn="{StaticResource QueueText}"><Setter Property="ToolTip" Value="{Binding Details}"/></Style>
+    <Style x:Key="StateText" TargetType="TextBlock" BasedOn="{StaticResource QueueText}">
+      <Style.Triggers>
+        <MultiDataTrigger><MultiDataTrigger.Conditions>
+          <Condition Binding="{Binding HasError}" Value="True"/>
+          <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow}}" Value="False"/>
+        </MultiDataTrigger.Conditions><Setter Property="Foreground" Value="#973922"/></MultiDataTrigger>
+      </Style.Triggers>
+    </Style>
   </Window.Resources>
   <Grid x:Name="RootPanel" Margin="20">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -52,10 +59,64 @@
       <Button x:Name="MoreButton" Content="Ещё ▾" Click="MoreClick"><Button.ContextMenu><ContextMenu><MenuItem x:Name="SendButton" Header="Отправить сейчас" Click="SendClick"/><MenuItem x:Name="OpenButton" Header="Открыть сайт" Click="OpenClick"/><MenuItem x:Name="RetryButton" Header="Повторить выбранное" Click="RetryClick"/><MenuItem x:Name="UpdateButton" Header="Проверить обновления" Click="UpdateClick"/></ContextMenu></Button.ContextMenu></Button>
     </StackPanel>
     <StackPanel Grid.Row="5" Margin="0,0,0,10"><TextBlock x:Name="StatusText" Text="На паузе. Укажите папку и получателя, подтвердите передачу и нажмите «Запустить»." TextWrapping="Wrap" FontWeight="SemiBold"/><TextBlock x:Name="LastContactText" Text="Последняя успешная связь: нет" Foreground="#56657B" Margin="0,4,0,0"/><TextBlock x:Name="UpdateStatusText" Foreground="#56657B" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" Margin="0,4,0,0"/></StackPanel>
-    <DataGrid Grid.Row="6" x:Name="QueueGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EDF1F7" HeadersVisibility="Column" Background="White" BorderBrush="#C6D1E0" RowHeight="30" EnableRowVirtualization="True">
-      <DataGrid.Columns><DataGridTextColumn Header="Файл" Binding="{Binding Path}" Width="*" MinWidth="150" ElementStyle="{StaticResource FileText}"/><DataGridTextColumn Header="Состояние" Binding="{Binding State}" Width="210" ElementStyle="{StaticResource QueueText}"/><DataGridTextColumn Header="Передано" Binding="{Binding Progress}" Width="175" ElementStyle="{StaticResource ProgressText}"/></DataGrid.Columns>
-      <DataGrid.RowStyle><Style TargetType="DataGridRow"><Setter Property="ToolTip" Value="{Binding Details}"/></Style></DataGrid.RowStyle>
-    </DataGrid>
+    <DockPanel x:Name="QueuePanel" Grid.Row="6">
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+        <CheckBox x:Name="ErrorsOnly" DockPanel.Dock="Right" Content="Только с ошибками"
+                  Checked="FilterQueue" Unchecked="FilterQueue"/>
+        <TextBlock Text="Очередь передачи" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      </DockPanel>
+      <Grid>
+        <DataGrid x:Name="QueueGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+                  CanUserSortColumns="False" SelectionMode="Single" PreviewKeyDown="QueueKeyDown" SelectionChanged="QueueSelectionChanged"
+                  GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EDF1F7" HeadersVisibility="Column"
+                  Background="White" BorderBrush="#C6D1E0" RowHeight="30" EnableRowVirtualization="True" RowDetailsVisibilityMode="VisibleWhenSelected">
+          <DataGrid.Columns>
+            <DataGridTemplateColumn Header="Папка или файл" Width="*" MinWidth="150">
+              <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate>
+                  <Button Click="OpenQueueEntry" Padding="0" Margin="{Binding Indent}" MinHeight="0" Focusable="False"
+                          HorizontalContentAlignment="Stretch" AutomationProperties.Name="{Binding FullPath}">
+                    <Button.Template>
+                      <ControlTemplate TargetType="Button"><Border Background="Transparent"><ContentPresenter VerticalAlignment="Center"/></Border></ControlTemplate>
+                    </Button.Template>
+                    <DockPanel ToolTip="{Binding Details}">
+                      <TextBlock DockPanel.Dock="Left" Text="{Binding Marker}" Width="17"/>
+                      <TextBlock DockPanel.Dock="Left" FontFamily="Segoe MDL2 Assets" FontSize="15" Width="23" VerticalAlignment="Center">
+                        <TextBlock.Style><Style TargetType="TextBlock">
+                          <Setter Property="Text" Value="&#xE7C3;"/>
+                          <Style.Triggers><DataTrigger Binding="{Binding IsFolder}" Value="True">
+                            <Setter Property="Text" Value="&#xE8B7;"/>
+                          </DataTrigger></Style.Triggers>
+                        </Style></TextBlock.Style>
+                      </TextBlock>
+                      <TextBlock DockPanel.Dock="Right" Text="{Binding CountLabel}" FontSize="12" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                      <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                  </Button>
+                </DataTemplate>
+              </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
+            <DataGridTextColumn Header="Состояние" Binding="{Binding State}" Width="210" ElementStyle="{StaticResource StateText}"/>
+            <DataGridTextColumn Header="Передано" Binding="{Binding Progress}" Width="175" ElementStyle="{StaticResource ProgressText}"/>
+          </DataGrid.Columns>
+          <DataGrid.RowStyle>
+            <Style TargetType="DataGridRow">
+              <Setter Property="ToolTip" Value="{Binding Details}"/>
+            </Style>
+          </DataGrid.RowStyle>
+          <DataGrid.RowDetailsTemplate>
+            <DataTemplate><Border Background="#EDF1F7" Padding="12,5">
+              <Border.Style><Style TargetType="Border"><Style.Triggers>
+                <DataTrigger Binding="{Binding IsFolder}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+              </Style.Triggers></Style></Border.Style>
+              <TextBlock Text="{Binding Details}" Foreground="#162B49" TextWrapping="Wrap"/>
+            </Border></DataTemplate>
+          </DataGrid.RowDetailsTemplate>
+        </DataGrid>
+        <TextBlock x:Name="QueueEmpty" Text="Очередь пуста" HorizontalAlignment="Center" VerticalAlignment="Center"
+                   IsHitTestVisible="False" Foreground="#56657B" Margin="0,24,0,0"/>
+      </Grid>
+    </DockPanel>
     <Grid Grid.Row="7" Margin="0,9,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock x:Name="TotalText" Text="всего 0"/><TextBlock Grid.Column="1" HorizontalAlignment="Right" Text="Закрытие - в трей. Выход - через меню значка." Foreground="#56657B" FontSize="12"/></Grid>
   </Grid>
 </Window>
