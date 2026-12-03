@@ -1,4 +1,5 @@
 using TjClient.Core;
+if (args.Length == 2 && args[0] == "--visual-queue") { TjClient.Wpf.MainWindow.CaptureQueueFolders(args[1]); return 0; }
 
 // Test-only restart routing. Production WPF never recognizes this environment variable.
 if (args.Length == 2 && args[0] == "--updater-integration-version") return UpdaterIntegration.VersionContract(args[1]);
@@ -74,6 +75,7 @@ tests.Add(("legacy_unsent_marker_is_skipped_and_append_survives_restart", QueueT
 tests.Add(("wpf_paused_period_backfills_only_confirmed_history", TjClient.Wpf.WindowTests.PausedHistory));
 tests.Add(("wpf_compact_disclosure_receiver_actions_lifecycle", TjClient.Wpf.CompactWindowTests.CompactSurface));
 tests.Add(("wpf_queue_readable_units_exact_bytes_tooltip_fits_column", TjClient.Wpf.QueuePresentationTests.ReadableProgress));
+tests.Add(("wpf_queue_folders_large_queue_filter_refresh_and_retry_identity", () => TjClient.Wpf.MainWindow.CaptureQueueFolders()));
 tests.Add(("wpf_queue_actual_text_cells_align_with_headers", TjClient.Wpf.QueuePresentationTests.AlignedCells));
 tests.Add(("wpf_branding_tray_uses_custom_icon", TjClient.Wpf.BrandingTests.TrayIcon));
 tests.Add(("wpf_branding_icon_lives_until_actual_close", TjClient.Wpf.BrandingTests.IconLifetime));

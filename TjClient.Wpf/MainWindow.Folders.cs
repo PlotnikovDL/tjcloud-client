@@ -48,8 +48,9 @@ public partial class MainWindow
             RefreshFolderList();
             loading = false;
             InvalidateConsent();
-            QueueGrid.ItemsSource = null;
-            TotalText.Text = "всего 0";
+            expandedFolders.Clear();
+            collapsedErrorFolders.Clear();
+            DisplayRows(Array.Empty<QueueRow>());
             StatusText.Text = folders.Count == 0 ? "Добавьте папку технологического журнала." : "Подтвердите передачу из выбранных папок и нажмите «Запустить».";
         }
         catch (Exception error) { OperationFailed(error); }
@@ -125,14 +126,4 @@ public partial class MainWindow
     private static bool IsFolderUnavailable(Exception error) => error is UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException
         || error is IOException && (error.HResult & 0xffff) is 32 or 33 or 53 or 59 or 64 or 65 or 67 or 86 or 121 or 1219 or 1231 or 1326;
 
-    private static List<QueueRow> RowsForFolder(IReadOnlyList<QueueItem> items, string root, bool multiple) =>
-        items.Select(x => new QueueRow(multiple ? Path.Combine(root, x.File.RelativePath) : x.File.RelativePath,
-            StateName(x.State), x.Offset, x.File.Size, x.JobId?.ToString() ?? "", x.Error)
-            { Key = x.UploadPath, Root = root, RangeStart = x.RangeStart }).ToList();
-
-    private void DisplayRows(IReadOnlyList<QueueRow> rows)
-    {
-        QueueGrid.ItemsSource = rows;
-        TotalText.Text = $"всего {rows.Count}";
-    }
 }

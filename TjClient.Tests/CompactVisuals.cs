@@ -120,12 +120,13 @@ public partial class MainWindow
             new QueueItem(new LocalFile("rphost_2/26112504.log", 16000, 0, 0), State: QueueState.Error, Error: "Превышен лимит. После устранения причины нужен явный повтор."),
             new QueueItem(new LocalFile("rphost_2/26112505.log", 2147483648, 0, 0), Offset: 1073741824, State: QueueState.Uploading)
         });
-        var rows = QueueGrid.Items.Cast<QueueRow>().ToList();
+        foreach (var folder in QueueGrid.Items.Cast<QueueRow>().Where(x => x.IsFolder && !x.Expanded).ToList()) ToggleQueueFolder(folder);
+        var rows = QueueGrid.Items.Cast<QueueRow>().Where(x => !x.IsFolder).ToList();
         Assert.Equal("Получено сервером", rows[0].State);
         Assert.True(rows[0].Details.Contains("Задание: 22") && rows[3].Details.Contains("лимит"));
         Assert.True(!ModeCaption.Text.Contains("импорт", StringComparison.OrdinalIgnoreCase));
         Assert.Equal("всего 5", TotalText.Text);
-        QueueGrid.SelectedIndex = 3;
+        QueueGrid.SelectedItem = rows[3];
         SettingsExpander.IsExpanded = false;
         await CaptureLayout(output, "07-queue-closed");
         MoreButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
