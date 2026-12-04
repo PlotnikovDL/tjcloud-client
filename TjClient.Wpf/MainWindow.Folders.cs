@@ -58,6 +58,7 @@ public partial class MainWindow
 
     private async Task<string?[]> DeliverFolders(ClientProfile active, CancellationToken ct, CollectorStatus? verified)
     {
+        var passId = Guid.NewGuid();
         var folders = active.Folders;
         var rows = new IReadOnlyList<QueueRow>[folders.Count];
         var scanLines = new string?[folders.Count];
@@ -107,7 +108,7 @@ public partial class MainWindow
                 try
                 {
                     await engine.Run(ct, verified,
-                        () => queue.PrepareObservation(folder.Path, active.Mode, active.Since, ct, Scanned));
+                        () => queue.PrepareObservation(folder.Path, active.Mode, active.Since, ct, Scanned), passId);
                 }
                 finally { Publish(); }
                 return null;

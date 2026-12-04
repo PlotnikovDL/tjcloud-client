@@ -376,7 +376,7 @@ public partial class MainWindow : Window
                 if (item.State is not (QueueState.Expired or QueueState.Error or QueueState.ImportStatusUnavailable)) throw new InvalidOperationException("Выберите истёкшую передачу, ошибку или файл с недоступным статусом импорта.");
                 var accepted = item.JobId != null;
                 if (accepted && item.UploadId == null)
-                    throw new InvalidOperationException($"Файл принят. Проверьте задание {item.JobId} на сайте.");
+                    throw new InvalidOperationException($"Файл принят. Проверьте задание {item.DisplayNumber} на сайте.");
                 var question = accepted ? "Проверить статус импорта принятого файла?"
                     : "Повторить выбранную передачу с прежней идентичностью файла? Истёкшая передача будет зарегистрирована заново.";
                 if (MessageBox.Show(this, question, "Явный повтор", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;

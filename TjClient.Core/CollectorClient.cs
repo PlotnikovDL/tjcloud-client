@@ -5,8 +5,8 @@ using System.Text.Json;
 
 namespace TjClient.Core;
 
-public sealed record CollectorStatus(int ProtocolVersion, long SourceId, string SourceName, int ChunkBytes, long MaxFileBytes);
-public sealed record Upload(string UploadId, string RelativePath, long SizeBytes, long ReceivedBytes, string Status, long? JobId, string? Error);
+public sealed record CollectorStatus(int ProtocolVersion, long SourceId, string SourceName, int ChunkBytes, long MaxFileBytes, bool SupportsPassNumbers = false);
+public sealed record Upload(string UploadId, string RelativePath, long SizeBytes, long ReceivedBytes, string Status, long? JobId, string? Error, long? PassNumber = null);
 
 public sealed class CollectorClient : IDisposable
 {
@@ -25,9 +25,11 @@ public sealed class CollectorClient : IDisposable
         ownsClient = client == null;
     }
     public Task<CollectorStatus> Status(CancellationToken ct = default) => Send<CollectorStatus>(HttpMethod.Get, "status", null, ct);
-    public Task<Upload> Register(string relative, long size, string hash, CancellationToken ct = default)
+    public Task<Upload> Register(string relative, long size, string hash, CancellationToken ct = default, Guid? passId = null)
     {
-        var content = new StringContent(JsonSerializer.Serialize(new { relative_path = relative, size_bytes = size, sha256 = hash }), System.Text.Encoding.UTF8, "application/json");
+        var registration = new Dictionary<string, object> { ["relative_path"] = relative, ["size_bytes"] = size, ["sha256"] = hash };
+        if (passId.HasValue) registration["pass_id"] = passId.Value;
+        var content = new StringContent(JsonSerializer.Serialize(registration), System.Text.Encoding.UTF8, "application/json");
         return Send<Upload>(HttpMethod.Post, "uploads", content, ct);
     }
     public async Task<Upload> Chunk(string id, long offset, byte[] data, CancellationToken ct = default)
