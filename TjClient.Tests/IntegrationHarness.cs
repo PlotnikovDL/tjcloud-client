@@ -89,6 +89,6 @@ static class IntegrationHarness
     private static void Summary(IReadOnlyList<QueueItem> items) => Console.WriteLine(JsonSerializer.Serialize(new
     {
         total = items.Count,
-        files = items.Select(x => new { upload_id = x.UploadId, received_bytes = x.Offset, size_bytes = x.File.Size, state = x.State.ToString(), job_id = x.JobId, sha256 = x.Hash })
+        files = items.Select(x => new { upload_id = x.UploadId, received_bytes = x.Offset, size_bytes = x.File.Size, state = x.State.ToString(), job_id = x.JobId, pass_number = x.PassNumber, sha256 = x.Hash })
     }));
 }

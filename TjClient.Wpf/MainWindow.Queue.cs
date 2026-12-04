@@ -102,7 +102,7 @@ public partial class MainWindow
     }
 
     private static List<QueueRow> RowsForFolder(IReadOnlyList<QueueItem> items, string root, bool multiple) =>
-        items.Select(x => new QueueRow(x.File.RelativePath, StateName(x.State), x.Offset, x.File.Size, x.JobId?.ToString() ?? "", x.Error)
+        items.Select(x => new QueueRow(x.File.RelativePath, StateName(x.State), x.Offset, x.File.Size, x.DisplayNumber?.ToString() ?? "", x.Error)
         {
             Key = x.UploadPath, Root = root, RangeStart = x.RangeStart, Code = x.State, ShowRoot = multiple,
             HasError = x.State is QueueState.Error or QueueState.Conflict or QueueState.Expired or QueueState.ImportFailed
