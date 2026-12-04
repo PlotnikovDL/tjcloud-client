@@ -95,9 +95,10 @@ public partial class MainWindow
 
     private void AssertRangeAndRootIdentity()
     {
-        var item = new QueueItem(new LocalFile("rphost_1/26120223.log", 12, 0, 0), State: QueueState.Error, RangeStart: 0);
-        var left = RowsForFolder([item, item with { RangeStart = 12 }], @"C:\Первый", true);
-        var right = RowsForFolder([item], @"D:\Второй", true);
+        var item = new QueueItem(new LocalFile("rphost_1/26120223.log", 12, 0, 0), State: QueueState.Error, JobId: 17, RangeStart: 0) { PassNumber = 1 };
+        var left = RowsForFolder([item, item with { RangeStart = 12, JobId = 18 }], @"C:\Первый", true);
+        var right = RowsForFolder([item with { JobId = 19 }], @"D:\Второй", true);
+        Assert.True(left.Concat(right).All(row => row.Job == "1" && row.Details.Contains("Задание: 1")));
         DisplayRows(left.Concat(right).ToList());
         var leaves = QueueGrid.Items.Cast<QueueRow>().Where(x => !x.IsFolder).ToList();
         Assert.Equal(3, leaves.Count);
