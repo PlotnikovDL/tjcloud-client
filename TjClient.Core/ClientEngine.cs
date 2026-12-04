@@ -8,15 +8,17 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
     public event Action? RecipientVerified;
     public Task Run(CancellationToken ct = default) => Run(ct, null, null);
 
-    public async Task Run(CancellationToken ct, CollectorStatus? verified, Func<IReadOnlyList<LocalFile>?>? prepareObservation)
+    public async Task Run(CancellationToken ct, CollectorStatus? verified, Func<IReadOnlyList<LocalFile>?>? prepareObservation,
+        Guid? passId = null)
     {
+        var pass = passId ?? Guid.NewGuid();
         queue.Bind(root, api.Endpoint.AbsoluteUri, sourceId);
         if (queue.All().Any(x => x.State == QueueState.Conflict)) throw new FileChangedException();
         CollectorStatus status;
         try { status = verified ?? await api.Status(ct); }
         catch (TransportException error) when (error.Transient)
         {
-            access.Read(() => queue.Capture(root, queue.BatchLimit, ct, prepareObservation?.Invoke(), ScanProgress));
+            access.Read(() => queue.Capture(root, queue.BatchLimit, pass, ct, prepareObservation?.Invoke(), ScanProgress));
             throw;
         }
         if (status.ProtocolVersion != 1 || status.SourceId != sourceId || status.ChunkBytes is < 1 or > 4194304 || status.MaxFileBytes <= 0)
@@ -27,7 +29,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         var snapshot = access.Read(() => prepareObservation?.Invoke());
         IOException? scanError = null;
         bool hasRoom = true;
-        try { hasRoom = access.Read(() => queue.Capture(root, target, ct, snapshot, ScanProgress)); }
+        try { hasRoom = access.Read(() => queue.Capture(root, target, pass, ct, snapshot, ScanProgress)); }
         catch (IOException error) when (error is not FileChangedException) { scanError = error; }
         // Статус уже известной передачи не зависит от доступности исходного каталога.
         foreach (var known in queue.All().Where(x => x.UploadId != null && x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry or QueueState.Delivered or QueueState.Importing))
@@ -43,7 +45,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         }
         if (!hasRoom && scanError == null)
         {
-            try { access.Read(() => queue.Capture(root, target, ct, snapshot, ScanProgress)); }
+            try { access.Read(() => queue.Capture(root, target, pass, ct, snapshot, ScanProgress)); }
             catch (IOException error) when (error is not FileChangedException) { scanError = error; }
         }
         foreach (var known in queue.All().Where(x => x.RangeStart == null && x.Hash.Length != 0 && x.State is QueueState.Delivered or QueueState.Importing or QueueState.Imported or QueueState.ImportFailed or QueueState.Expired or QueueState.ImportStatusUnavailable))
@@ -103,7 +105,8 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         Save(item);
         if (item.UploadId == null)
         {
-            item = Apply(item, await api.Register(item.UploadPath, item.File.Size, hash, ct));
+            item = Apply(item, await api.Register(item.UploadPath, item.File.Size, hash, ct,
+                status.SupportsPassNumbers ? item.PassId : null));
             Save(item);
         }
         if (item.State != QueueState.Uploading) return;
@@ -165,6 +168,9 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
             throw new InvalidDataException("Сервер изменил состояние принятого файла. Повторная отправка запрещена.");
         if (state is QueueState.Delivered or QueueState.Importing or QueueState.Imported or QueueState.ImportFailed)
             if (upload.ReceivedBytes != item.File.Size || upload.JobId == null) throw new InvalidDataException("Не подтверждено завершение передачи.");
-        return item with { UploadId = upload.UploadId, Offset = upload.ReceivedBytes, State = state, JobId = upload.JobId, Error = state == QueueState.ImportFailed ? "Ошибка импорта. Подробности на сайте." : "", Attempts = upload.ReceivedBytes > item.Offset || state != QueueState.Uploading ? 0 : item.Attempts, NextAttemptTicks = 0 };
+        if (upload.PassNumber is <= 0 || (item.PassNumber != null && upload.PassNumber != null && upload.PassNumber != item.PassNumber))
+            throw new InvalidDataException("Сервер вернул неверный номер прохода.");
+        return item with { PassNumber = upload.PassNumber ?? item.PassNumber,
+            UploadId = upload.UploadId, Offset = upload.ReceivedBytes, State = state, JobId = upload.JobId, Error = state == QueueState.ImportFailed ? "Ошибка импорта. Подробности на сайте." : "", Attempts = upload.ReceivedBytes > item.Offset || state != QueueState.Uploading ? 0 : item.Attempts, NextAttemptTicks = 0 };
     }
 }

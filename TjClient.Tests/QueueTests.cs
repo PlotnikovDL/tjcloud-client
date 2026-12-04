@@ -12,6 +12,32 @@ static class QueueTests
     private const string Second = "04:35.000003-1,EXCP,0,Context=\"строка 1\nстрока \"\"2\"\"\"\r\n";
     private const string Last = "00:05.000004-0,EXCP,0,Descr=следующий час\n";
 
+    public static void PassNumbers()
+    {
+        using var fixture = new Fixture();
+        using var collector = new JournalCollector();
+        var db = Path.Combine(fixture.Root, "queue.db");
+        var firstFile = fixture.File(Hour, First);
+        fixture.File(NextHour, Last);
+        Guid firstPass;
+        using (var queue = new QueueStore(db))
+        {
+            queue.BeginObservation(fixture.Root, InitialMode.ModifiedSince, DateTimeOffset.MinValue);
+            var engine = new ClientEngine(fixture.Root, 1, queue, collector.Api);
+            engine.Run().GetAwaiter().GetResult();
+            firstPass = queue.All().Select(item => item.PassId!.Value).Distinct().Single();
+            Assert.Equal(2, queue.All().Count);
+        }
+        using var reopened = new QueueStore(db);
+        var resumed = new ClientEngine(fixture.Root, 1, reopened, collector.Api);
+        resumed.Run().GetAwaiter().GetResult();
+        Assert.True(reopened.All().All(item => item.PassId == firstPass));
+        File.AppendAllText(firstFile, Second);
+        resumed.Run().GetAwaiter().GetResult();
+        Assert.Equal(2, reopened.All().Count(item => item.PassId == firstPass));
+        Assert.True(reopened.All().Single(item => item.PassId != firstPass).PassId.HasValue);
+    }
+
     public static void ObservationBoundary()
     {
         using var fixture = new Fixture();

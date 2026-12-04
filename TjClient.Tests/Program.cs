@@ -32,6 +32,7 @@ var tests = new List<(string Name, Action Run)>
 tests.Add(("test_fixtures_respect_isolated_temporary_root", FixtureTests.IsolatedTemporaryRoot));
 tests.Add(("scanner_accepts_only_valid_process_log_paths", ScannerTests.ValidPaths));
 tests.Add(("reader_allows_writers_and_rejects_reparse_paths", ScannerTests.SafeRead));
+tests.Add(("pass_id_survives_reopen_and_only_new_records_join_next_pass", QueueTests.PassNumbers));
 tests.Add(("offline_batches_survive_deletion_restart_ack_loss_and_quota", QueueTests.Persistence));
 tests.Add(("transport_uses_exact_protocol_and_gzip_hash", TransportTests.Protocol));
 tests.Add(("transport_classifies_errors_without_response_secrets", TransportTests.Errors));

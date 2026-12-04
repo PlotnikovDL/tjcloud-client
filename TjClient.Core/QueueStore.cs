@@ -9,6 +9,10 @@ public enum InitialMode { NewFiles, ModifiedSince }
 public enum QueueState { Baseline, Pending, Uploading, Retry, Delivered, Importing, Imported, ImportFailed, Expired, Conflict, Error, ImportStatusUnavailable }
 public sealed record QueueItem(LocalFile File, string Hash = "", string? UploadId = null, long Offset = 0, QueueState State = QueueState.Pending, long? JobId = null, int Attempts = 0, long NextAttemptTicks = 0, string Error = "", long? RangeStart = null)
 {
+    public Guid? PassId { get; init; }
+    public long? PassNumber { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long? DisplayNumber => PassNumber ?? JobId;
     public string? FolderIdentity { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string UploadPath
@@ -162,7 +166,7 @@ public sealed class QueueStore : IDisposable
         if (bytes != BatchLimit) Set("batch_limit", bytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
-    internal bool Capture(string root, long targetBytes, CancellationToken ct, IReadOnlyList<LocalFile>? snapshot = null, Action<int>? progress = null)
+    internal bool Capture(string root, long targetBytes, Guid passId, CancellationToken ct, IReadOnlyList<LocalFile>? snapshot = null, Action<int>? progress = null)
     {
         if (!Initialized) throw new InvalidOperationException("Нужно подтвердить начальный режим.");
         long threshold = DiscoverySince;
@@ -197,7 +201,7 @@ public sealed class QueueStore : IDisposable
                     bool finished = end >= cursor.Cut;
                     cursor = cursor with { History = end, Backfill = !finished,
                         Aligned = finished || cursor.Aligned, Position = Math.Max(cursor.Position, end) };
-                    Stage(file, log, start, end, cursor, ct);
+                    Stage(file, log, start, end, cursor, passId, ct);
                     start = end;
                     if (--available == 0) return false;
                 }
@@ -216,7 +220,7 @@ public sealed class QueueStore : IDisposable
             foreach (long end in BatchEnds(log.Stream, position, file.Size, file.Size, targetBytes, ct))
             {
                 cursor = cursor with { Position = end };
-                Stage(file, log, position, end, cursor, ct);
+                Stage(file, log, position, end, cursor, passId, ct);
                 position = end;
                 if (--available == 0) return false;
             }
@@ -243,9 +247,9 @@ public sealed class QueueStore : IDisposable
         }
         if (previous > start) yield return previous;
     }
-    private void Stage(LocalFile source, LockedLog log, long start, long end, Cursor cursor, CancellationToken ct)
+    private void Stage(LocalFile source, LockedLog log, long start, long end, Cursor cursor, Guid passId, CancellationToken ct)
     {
-        var item = new QueueItem(source with { Size = end - start }, RangeStart: start) { FolderIdentity = Setting("identity") };
+        var item = new QueueItem(source with { Size = end - start }, RangeStart: start) { FolderIdentity = Setting("identity"), PassId = passId };
         string key = item.UploadPath;
         using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
