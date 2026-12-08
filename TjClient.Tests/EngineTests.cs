@@ -205,6 +205,58 @@ static class EngineTests
         Assert.Throws<FileChangedException>(() => engine.Run().GetAwaiter().GetResult());
         Assert.Equal(1, server.Registrations);
     }
+    public static void WaitForImport()
+    {
+        using var fixture = new Fixture();
+        fixture.File("rphost_1/26112501.log", "synthetic");
+        var db = Path.Combine(fixture.Root, "queue.db");
+        var server = new MemoryCollector();
+        const string pending = "Файл сохранён, ожидается подтверждение автозагрузки";
+        string detail = "Хранилище приёмника недоступно";
+        int finishes = 0;
+        server.Intercept = request =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/complete")) return null;
+            finishes++;
+            var response = TransportTests.Json(new { detail });
+            response.StatusCode = HttpStatusCode.ServiceUnavailable;
+            response.Headers.RetryAfter = new(TimeSpan.FromSeconds(15));
+            return response;
+        };
+        using var http = new HttpClient(new Handler(server.Handle));
+        using var api = new CollectorClient("https://localhost", "synthetic", http);
+        using (var queue = LegacyQueue.Open(db, fixture.Root))
+        {
+            var engine = new ClientEngine(fixture.Root, 1, queue, api);
+            Assert.Throws<TransportException>(() => engine.Run().GetAwaiter().GetResult());
+            var retry = queue.All().Single();
+            Assert.True(retry.Attempts == 1 && retry.NextAttemptTicks > DateTimeOffset.UtcNow.UtcTicks);
+            queue.Save(retry with { NextAttemptTicks = 0 });
+            detail = pending;
+            engine.Run().GetAwaiter().GetResult();
+            var saved = queue.All().Single();
+            Assert.Equal("AwaitingImport", saved.State.ToString());
+            Assert.True(saved.JobId == null && saved.Error == "" && saved.Attempts == 0 && saved.NextAttemptTicks == 0);
+        }
+        using var reopened = new QueueStore(db);
+        var resumed = new ClientEngine(fixture.Root, 1, reopened, api);
+        resumed.Run().GetAwaiter().GetResult();
+        Assert.Equal("AwaitingImport", reopened.All().Single().State.ToString());
+        server.Intercept = request => request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith(server.Id)
+            ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            : null;
+        Assert.Throws<TransportException>(() => resumed.Run().GetAwaiter().GetResult());
+        var delayed = reopened.All().Single();
+        Assert.Equal("AwaitingImport", delayed.State.ToString());
+        Assert.True(delayed.Attempts == 1 && delayed.NextAttemptTicks > DateTimeOffset.UtcNow.UtcTicks);
+        reopened.Save(delayed with { NextAttemptTicks = 0 });
+        server.Intercept = null;
+        server.State = "imported";
+        resumed.Run().GetAwaiter().GetResult();
+        Assert.Equal(0, reopened.All().Count);
+        Assert.Equal(2, finishes);
+        Assert.Equal(1, server.Registrations);
+    }
     public static void Backoff()
     {
         using var fixture = new Fixture();

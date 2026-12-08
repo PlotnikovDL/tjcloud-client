@@ -374,7 +374,7 @@ public partial class MainWindow : Window
             {
                 var item = queue.All().Single(x => x.UploadPath == row.Key);
                 if (item.State is not (QueueState.Expired or QueueState.Error or QueueState.ImportStatusUnavailable)) throw new InvalidOperationException("Выберите истёкшую передачу, ошибку или файл с недоступным статусом импорта.");
-                var accepted = item.JobId != null;
+                var accepted = item.JobId != null || item.State == QueueState.ImportStatusUnavailable;
                 if (accepted && item.UploadId == null)
                     throw new InvalidOperationException($"Файл принят. Проверьте задание {item.DisplayNumber} на сайте.");
                 var question = accepted ? "Проверить статус импорта принятого файла?"
@@ -404,7 +404,7 @@ public partial class MainWindow : Window
                     }
                     finally { cancellation.Dispose(); cancellation = null; SetBusy(false); }
                 }
-                queue.Save(item with { State = accepted ? QueueState.Delivered : QueueState.Pending, UploadId = registerAgain ? null : item.UploadId,
+                queue.Save(item with { State = item.JobId != null ? QueueState.Delivered : accepted ? QueueState.AwaitingImport : QueueState.Pending, UploadId = registerAgain ? null : item.UploadId,
                     Offset = registerAgain ? 0 : item.Offset, Attempts = 0, NextAttemptTicks = 0, Error = "" });
             }
             await Cycle();
@@ -439,7 +439,7 @@ public partial class MainWindow : Window
     private static string StateName(QueueState state) => state switch
     {
         QueueState.Baseline => "Существовал до наблюдения", QueueState.Pending => "Ожидает отправки", QueueState.Uploading => "Передаётся", QueueState.Retry => "Ожидает повтора",
-        QueueState.Delivered => "Получено сервером", QueueState.Importing => "Импортируется", QueueState.Imported => "Импортировано", QueueState.ImportFailed => "Ошибка импорта",
+        QueueState.AwaitingImport => "Принят, ждёт обработки", QueueState.Delivered => "Получено сервером", QueueState.Importing => "Импортируется", QueueState.Imported => "Импортировано", QueueState.ImportFailed => "Ошибка импорта",
         QueueState.ImportStatusUnavailable => "Принято - статус импорта недоступен",
         QueueState.Expired => "Истекла - нужен повтор", QueueState.Conflict => "Конфликт - остановлено", _ => "Ошибка файла"
     };

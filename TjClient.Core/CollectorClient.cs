@@ -74,6 +74,9 @@ public sealed class CollectorClient : IDisposable
         if (!response.IsSuccessStatusCode)
         {
             var code = (int)response.StatusCode;
+            if (code == 503 && method == HttpMethod.Post && path.EndsWith("/complete", StringComparison.Ordinal)
+                && await IsPublicationPending(response, ct))
+                throw new TransportException(503, true, "Файл принят, ожидается обработка.") { PublicationPending = true };
             throw new TransportException(code, code is 408 or 429 or 500 or 502 or 503 or 504, code switch
             {
                 401 => "Ключ недействителен или отозван. Отправка остановлена.",
@@ -95,6 +98,24 @@ public sealed class CollectorClient : IDisposable
             body.Write(buffer, 0, read);
         }
         return JsonSerializer.Deserialize<T>(body.ToArray(), Json) ?? throw new InvalidDataException("Пустой ответ сервера.");
+    }
+    private static async Task<bool> IsPublicationPending(HttpResponseMessage response, CancellationToken ct)
+    {
+        // В версии 1 приёмник области подтверждает публикацию этим ответом до появления задания.
+        if (response.Content.Headers.ContentType?.MediaType != "application/json" || response.Content.Headers.ContentLength > 1024)
+            return false;
+        var bytes = new byte[1025];
+        using var stream = await response.Content.ReadAsStreamAsync(ct);
+        var size = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken: ct);
+        if (size == bytes.Length) return false;
+        try
+        {
+            using var json = JsonDocument.Parse(bytes.AsMemory(0, size));
+            return json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String
+                && detail.GetString() == "Файл сохранён, ожидается подтверждение автозагрузки";
+        }
+        catch (JsonException) { return false; }
     }
     public void Dispose() { if (ownsClient) client.Dispose(); }
 }
