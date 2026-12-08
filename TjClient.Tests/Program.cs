@@ -43,6 +43,7 @@ tests.Add(("profile_requires_bound_consent_and_dpapi_storage", ProfileTests.Prot
 tests.Add(("real_https_rejects_wrong_ca_name_and_redirect", TlsTests.CertificateValidation));
 tests.Add(("preview_and_reconfiguration_never_reuse_recipient_secret", ProfileTests.Reconfigure));
 tests.Add(("repeated_transient_without_progress_increases_backoff", EngineTests.Backoff));
+tests.Add(("published_file_waits_for_import_without_retry", EngineTests.WaitForImport));
 tests.Add(("delivered_file_changes_and_conflicts_stop_following_files", EngineTests.DeliveredConflict));
 tests.Add(("queue_binds_root_origin_and_source", QueueTests.Scope));
 tests.Add(("lost_complete_ack_does_not_repeat_import", EngineTests.LostComplete));
