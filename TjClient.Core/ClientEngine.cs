@@ -32,7 +32,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         try { hasRoom = access.Read(() => queue.Capture(root, target, pass, ct, snapshot, ScanProgress)); }
         catch (IOException error) when (error is not FileChangedException) { scanError = error; }
         // Статус уже известной передачи не зависит от доступности исходного каталога.
-        foreach (var known in queue.All().Where(x => x.UploadId != null && x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry or QueueState.Delivered or QueueState.Importing))
+        foreach (var known in queue.All().Where(x => x.UploadId != null && x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry or QueueState.Delivered or QueueState.Importing or QueueState.AwaitingImport))
         {
             ct.ThrowIfCancellationRequested();
             if (known.NextAttemptTicks > DateTimeOffset.UtcNow.UtcTicks) continue;
@@ -129,18 +129,27 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         }
         if (locked != null && locked.Hash() != hash) throw new FileChangedException();
         if (locked != null) access.Read(locked.Verify);
-        Save(Apply(item, await api.Complete(item.UploadId!, ct)));
+        try
+        {
+            var result = await api.Complete(item.UploadId!, ct);
+            Save(Apply(item, result, completed: true));
+        }
+        catch (TransportException error) when (error.PublicationPending)
+        {
+            Save(item with { State = QueueState.AwaitingImport, Attempts = 0, NextAttemptTicks = 0, Error = "" });
+        }
     }
     private void SaveTransportFailure(QueueItem item, TransportException error)
     {
         var saved = queue.All().Single(x => x.UploadPath == item.UploadPath);
         var attempts = saved.Attempts + 1;
+        var published = saved.JobId != null || saved.State == QueueState.AwaitingImport;
         var state = error.StatusCode switch
         {
             409 => QueueState.Conflict,
-            410 when saved.JobId != null => QueueState.ImportStatusUnavailable,
+            410 when published => QueueState.ImportStatusUnavailable,
             410 => QueueState.Expired,
-            _ when error.Transient => saved.JobId != null ? saved.State : QueueState.Retry,
+            _ when error.Transient => published ? saved.State : QueueState.Retry,
             _ => QueueState.Error
         };
         var nextAttempt = error.Transient
@@ -149,21 +158,25 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
             Error = state == QueueState.ImportStatusUnavailable ? "Файл принят. Статус импорта недоступен." : error.Message });
     }
     private void Save(QueueItem item) { queue.Save(item); Progress?.Invoke(item); }
-    private static QueueItem Apply(QueueItem item, Upload upload)
+    private static QueueItem Apply(QueueItem item, Upload upload, bool completed = false)
     {
         if (!Guid.TryParse(upload.UploadId, out _) || upload.RelativePath != item.UploadPath || upload.SizeBytes != item.File.Size
             || upload.ReceivedBytes < 0 || upload.ReceivedBytes > item.File.Size || (item.UploadId != null && item.UploadId != upload.UploadId))
             throw new InvalidDataException("Некорректная идентичность передачи в ответе сервера.");
         var state = upload.Status switch
         {
+            "uploading" when completed || item.State == QueueState.AwaitingImport => QueueState.AwaitingImport,
             "uploading" => QueueState.Uploading,
             "queued" => QueueState.Delivered,
             "importing" => QueueState.Importing,
             "imported" => QueueState.Imported,
             "failed" => QueueState.ImportFailed,
+            "expired" when item.State == QueueState.AwaitingImport => QueueState.ImportStatusUnavailable,
             "expired" => QueueState.Expired,
             _ => throw new InvalidDataException("Неизвестное состояние передачи.")
         };
+        if (state == QueueState.AwaitingImport && (upload.ReceivedBytes != item.File.Size || upload.JobId != null))
+            throw new InvalidDataException("Сервер не подтвердил полный размер принятого файла.");
         if (item.JobId != null && (upload.JobId != item.JobId || state is QueueState.Uploading or QueueState.Expired))
             throw new InvalidDataException("Сервер изменил состояние принятого файла. Повторная отправка запрещена.");
         if (state is QueueState.Delivered or QueueState.Importing or QueueState.Imported or QueueState.ImportFailed)

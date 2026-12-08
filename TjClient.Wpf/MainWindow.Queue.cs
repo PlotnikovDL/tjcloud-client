@@ -78,6 +78,8 @@ public partial class MainWindow
                 if (states.Count == 1) return StateName(states.Keys.First());
                 var pending = states.GetValueOrDefault(QueueState.Pending);
                 if (pending > 0) parts.Add($"Ожидают: {pending}");
+                var waiting = states.GetValueOrDefault(QueueState.AwaitingImport);
+                if (waiting > 0) parts.Add($"Ждут обработки: {waiting}");
                 var importing = states.GetValueOrDefault(QueueState.Importing);
                 if (importing > 0) parts.Add($"Импортируются: {importing}");
                 if (parts.Count == 0) parts.Add($"Импортировано: {states.GetValueOrDefault(QueueState.Imported)} из {Transfers}");

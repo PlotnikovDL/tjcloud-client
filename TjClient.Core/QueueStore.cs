@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 namespace TjClient.Core;
 
 public enum InitialMode { NewFiles, ModifiedSince }
-public enum QueueState { Baseline, Pending, Uploading, Retry, Delivered, Importing, Imported, ImportFailed, Expired, Conflict, Error, ImportStatusUnavailable }
+public enum QueueState { Baseline, Pending, Uploading, Retry, Delivered, Importing, Imported, ImportFailed, Expired, Conflict, Error, ImportStatusUnavailable, AwaitingImport }
 public sealed record QueueItem(LocalFile File, string Hash = "", string? UploadId = null, long Offset = 0, QueueState State = QueueState.Pending, long? JobId = null, int Attempts = 0, long NextAttemptTicks = 0, string Error = "", long? RangeStart = null)
 {
     public Guid? PassId { get; init; }
