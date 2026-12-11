@@ -342,12 +342,38 @@ static class EngineTests
         Assert.Equal(1, server.Completions);
         Assert.Equal(1, server.Registrations);
     }
+    public static void SingleDisconnectRecoversWithoutBackoff() => SingleDisconnectRecoversWithoutBackoffAsync().GetAwaiter().GetResult();
+    private static async Task SingleDisconnectRecoversWithoutBackoffAsync()
+    {
+        using var fixture = new Fixture();
+        var path = fixture.File("rphost_1/26112501.log", "synthetic-log-data");
+        var original = File.ReadAllBytes(path);
+        var db = Path.Combine(fixture.Root, "queue.db");
+        var server = new MemoryCollector { LoseChunkReplies = 1, LoseCompleteReplies = 1 };
+        var traces = new List<string>();
+        using var http = new HttpClient(new Handler(server.Handle));
+        using var api = new CollectorClient("https://localhost", "synthetic", http, traces.Add);
+        using var queue = LegacyQueue.Open(db, fixture.Root);
+        await new ClientEngine(fixture.Root, 1, queue, api).Run();
+        var item = queue.All().Single();
+        Assert.Equal(QueueState.Delivered, item.State);
+        Assert.Equal(0, item.Attempts);
+        Assert.Equal("", item.Error);
+        Assert.True(original.SequenceEqual(server.Bytes.ToArray()));
+        Assert.Equal(1, server.Registrations);
+        Assert.Equal(1, server.Completions);
+        Assert.True(traces.Any(x => x.Contains("network-retry PUT /api/collector/v1/uploads/<id>/chunk")), "Ожидалась запись повтора блока");
+        Assert.True(traces.Any(x => x.Contains("network-retry-ok PUT /api/collector/v1/uploads/<id>/chunk")), "Ожидалась запись успешного повтора блока");
+        Assert.True(traces.Any(x => x.Contains("network-retry POST /api/collector/v1/uploads/<id>/complete")), "Ожидалась запись повтора complete");
+    }
 }
 
 sealed class MemoryCollector
 {
-    public bool LoseCompleteReply { get; set; }
-    public bool LoseChunkReply { get; set; }
+    public bool LoseCompleteReply { get => LoseCompleteReplies > 0; set => LoseCompleteReplies = value ? 2 : 0; }
+    public bool LoseChunkReply { get => LoseChunkReplies > 0; set => LoseChunkReplies = value ? 2 : 0; }
+    public int LoseCompleteReplies { get; set; }
+    public int LoseChunkReplies { get; set; }
     public MemoryStream Bytes { get; } = new();
     public string State { get; set; } = "uploading";
     public string Id { get; } = Guid.NewGuid().ToString();
@@ -377,18 +403,33 @@ sealed class MemoryCollector
         if (path.EndsWith("/chunk"))
         {
             var offset = long.Parse(request.RequestUri.Query.Split('=')[1]);
-            Assert.Equal(Bytes.Length, offset);
             using var gzip = new System.IO.Compression.GZipStream(await request.Content!.ReadAsStreamAsync(), System.IO.Compression.CompressionMode.Decompress);
-            await gzip.CopyToAsync(Bytes);
-            if (LoseChunkReply) { LoseChunkReply = false; throw new HttpRequestException("synthetic lost reply"); }
+            using var chunk = new MemoryStream();
+            await gzip.CopyToAsync(chunk);
+            var incoming = chunk.ToArray();
+            if (offset == Bytes.Length)
+                Bytes.Write(incoming, 0, incoming.Length);
+            else if (offset < Bytes.Length && offset + incoming.Length <= Bytes.Length)
+                Assert.True(Bytes.ToArray().AsSpan((int)offset, incoming.Length).SequenceEqual(incoming));
+            else
+                Assert.Equal(Bytes.Length, offset);
+            if (LoseChunkReplies > 0)
+            {
+                LoseChunkReplies--;
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "synthetic lost reply");
+            }
         }
         if (path.EndsWith("/complete"))
         {
             Assert.Equal(Size, Bytes.Length);
             Assert.Equal(Hash, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Bytes.ToArray())));
-            Completions++;
+            if (State == "uploading") Completions++;
             State = "queued";
-            if (LoseCompleteReply) { LoseCompleteReply = false; throw new HttpRequestException("synthetic lost complete reply"); }
+            if (LoseCompleteReplies > 0)
+            {
+                LoseCompleteReplies--;
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "synthetic lost complete reply");
+            }
         }
         return TransportTests.Json(new { upload_id = Id, relative_path = Relative, size_bytes = Size, received_bytes = Bytes.Length, status = State, job_id = State == "uploading" ? (int?)null : 7, error = (string?)null });
     }

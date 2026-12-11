@@ -56,7 +56,7 @@ public partial class MainWindow
         catch (Exception error) { OperationFailed(error); }
     }
 
-    private async Task<string?[]> DeliverFolders(ClientProfile active, CancellationToken ct, CollectorStatus? verified)
+    private async Task<string?[]> DeliverFolders(ClientProfile active, CancellationToken ct, CollectorStatus? verified, bool scheduled)
     {
         var passId = Guid.NewGuid();
         var folders = active.Folders;
@@ -113,9 +113,10 @@ public partial class MainWindow
                 finally { Publish(); }
                 return null;
             }
-            catch (Exception error) when ((folders.Count > 1 || folder.Path.StartsWith(@"\\", StringComparison.Ordinal))
+            catch (Exception error) when ((scheduled || folders.Count > 1 || folder.Path.StartsWith(@"\\", StringComparison.Ordinal))
                 && IsFolderUnavailable(error))
             {
+                diagnostics.Write($"folder-unavailable {error.GetType().Name} hresult=0x{error.HResult:X8}");
                 return folder.UserName.Length > 0 && folder.SavedPassword == null && folder.SessionPassword == null
                     ? $"Введите пароль для {folder.Path} через «Настроить...»."
                     : $"Не удалось прочитать {folder.Path}. Проверьте доступ к папке.";
@@ -124,7 +125,8 @@ public partial class MainWindow
         return await Task.WhenAll(folders.Select((folder, index) => Task.Run(() => Deliver(folder, index), ct)));
     }
 
-    private static bool IsFolderUnavailable(Exception error) => error is UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException
-        || error is IOException && (error.HResult & 0xffff) is 32 or 33 or 53 or 59 or 64 or 65 or 67 or 86 or 121 or 1219 or 1231 or 1326;
+    private static bool IsFolderUnavailable(Exception error) => error is not FileChangedException and not QueueFullException
+        && (error is UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException
+            || error is IOException && (error.HResult & 0xffff) is 2 or 3 or 5 or 21 or 32 or 33 or 53 or 55 or 59 or 64 or 65 or 67 or 86 or 121 or 1167 or 1203 or 1219 or 1222 or 1231 or 1232 or 1236 or 1311 or 1326 or 1450);
 
 }

@@ -51,7 +51,7 @@ static class ResponseBodyTests
     private static async Task TruncatedAcknowledgementAsync()
     {
         await using var server = await BodyServer.Start();
-        server.DropChunkReply = true;
+        server.DropChunkReplies = 2;
         using var fixture = new Fixture();
         var path = fixture.File("rphost_1/26112501.log", "synthetic truncated reply");
         var db = Path.Combine(fixture.Root, "queue.db");
@@ -83,7 +83,37 @@ static class ResponseBodyTests
         }
         using var shipping = new CollectorClient(server.Address, "synthetic");
         try { await shipping.Status(); throw new Exception("Ожидался отказ недоверенному CA"); }
-        catch (TransportException error) { Assert.True(!error.Transient, "Ошибка сертификата не должна включать автоматический повтор"); }
+        catch (TransportException error)
+        {
+            Assert.True(!error.Transient, "Ошибка сертификата не должна включать автоматический повтор");
+            Assert.Equal(HttpRequestError.SecureConnectionError, error.RequestError);
+            Assert.True(error.Message.Contains("SecureConnectionError"));
+        }
+    }
+
+    public static void SingleDisconnectRetriesOnNewConnection() => SingleDisconnectRetriesOnNewConnectionAsync().GetAwaiter().GetResult();
+    private static async Task SingleDisconnectRetriesOnNewConnectionAsync()
+    {
+        await using var server = await BodyServer.Start();
+        server.AbortBeforeHeadersOnChunk = 1;
+        using var fixture = new Fixture();
+        var path = fixture.File("rphost_1/26112501.log", "synthetic single drop");
+        var db = Path.Combine(fixture.Root, "queue.db");
+        var traces = new List<string>();
+        using var http = TestTls.Create(server.Ca);
+        using var api = new CollectorClient(server.Address, "synthetic", http, traces.Add);
+        using var queue = LegacyQueue.Open(db, fixture.Root);
+        await new ClientEngine(fixture.Root, 1, queue, api).Run();
+        var item = queue.All().Single();
+        Assert.Equal(QueueState.Delivered, item.State);
+        Assert.Equal(0, item.Attempts);
+        Assert.Equal("", item.Error);
+        Assert.True(File.ReadAllBytes(path).SequenceEqual(server.Collector.Bytes.ToArray()));
+        Assert.Equal(1, server.Collector.Registrations);
+        Assert.Equal(1, server.Collector.Completions);
+        Assert.True(server.ChunkConnections.Distinct().Count() >= 2, "Повтор блока должен пройти на новом соединении");
+        Assert.True(traces.Any(x => x.Contains("network-retry PUT /api/collector/v1/uploads/<id>/chunk")), "Ожидалась запись диагностики обрыва");
+        Assert.True(traces.Any(x => x.Contains("network-retry-ok PUT /api/collector/v1/uploads/<id>/chunk")), "Ожидалась запись успешного повтора");
     }
 }
 
@@ -95,7 +125,9 @@ sealed class BodyServer : IAsyncDisposable
     public X509Certificate2 Ca { get; }
     public string Address { get; private set; } = "";
     public MemoryCollector Collector { get; } = new();
-    public bool DropChunkReply { get; set; }
+    public int DropChunkReplies { get; set; }
+    public int AbortBeforeHeadersOnChunk { get; set; }
+    public List<string> ChunkConnections { get; } = [];
     public bool HangStatusBody { get; set; }
     public TaskCompletionSource BodyStarted { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -142,12 +174,22 @@ sealed class BodyServer : IAsyncDisposable
             context.Abort();
             return;
         }
+        if (context.Request.Path.Value!.EndsWith("/chunk"))
+        {
+            lock (ChunkConnections) ChunkConnections.Add(context.Connection.Id);
+            if (AbortBeforeHeadersOnChunk > 0)
+            {
+                AbortBeforeHeadersOnChunk--;
+                context.Abort();
+                return;
+            }
+        }
         using var message = new HttpRequestMessage(new HttpMethod(context.Request.Method), "https://localhost" + context.Request.Path + context.Request.QueryString)
         { Content = new StreamContent(context.Request.Body) };
         using var response = await Collector.Handle(message);
-        if (DropChunkReply && context.Request.Path.Value!.EndsWith("/chunk"))
+        if (DropChunkReplies > 0 && context.Request.Path.Value!.EndsWith("/chunk"))
         {
-            DropChunkReply = false;
+            DropChunkReplies--;
             context.Response.ContentType = "application/json";
             context.Response.ContentLength = 1000;
             await context.Response.WriteAsync("{\"upload_id\":\"");

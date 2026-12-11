@@ -86,4 +86,34 @@ static class TlsTests
         Assert.Equal(1, collector.Registrations);
         await app.StopAsync();
     }
+
+    public static void HandshakeResetIsTransient() => HandshakeResetIsTransientAsync().GetAwaiter().GetResult();
+    private static async Task HandshakeResetIsTransientAsync()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var accepted = 0;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var serverTask = Task.Run(async () =>
+        {
+            while (accepted < 2 && !cts.IsCancellationRequested)
+            {
+                using var socket = await listener.AcceptSocketAsync(cts.Token);
+                accepted++;
+                socket.LingerState = new System.Net.Sockets.LingerOption(true, 0);
+                socket.Close();
+            }
+        });
+        using var api = new CollectorClient($"https://localhost:{port}", "synthetic");
+        try { await api.Status(cts.Token); throw new Exception("Ожидался обрыв во время TLS-рукопожатия"); }
+        catch (TransportException error)
+        {
+            Assert.True(error.Transient, "TCP-сброс во время TLS-рукопожатия должен считаться временной ошибкой");
+            Assert.Equal(0, error.StatusCode);
+            Assert.Equal(2, accepted);
+            Assert.True(error.Message.Contains("SecureConnectionError") || error.Message.Contains("ConnectionError"));
+        }
+        await serverTask;
+    }
 }
