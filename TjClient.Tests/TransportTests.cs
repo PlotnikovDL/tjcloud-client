@@ -60,6 +60,55 @@ static class TransportTests
         Assert.Equal($"POST /api/collector/v1/uploads/{id}/complete", requests[3]);
         Assert.Equal($"GET /api/collector/v1/uploads/{id}", requests[4]);
     }
+    public static void RetryAndNetworkDiagnostics() => RetryAndNetworkDiagnosticsAsync().GetAwaiter().GetResult();
+    private static async Task RetryAndNetworkDiagnosticsAsync()
+    {
+        var id = Guid.NewGuid().ToString();
+        var seen = new Dictionary<string, int>();
+        var closeFlags = new List<bool?>();
+        using var http = new HttpClient(new Handler(request =>
+        {
+            var key = request.Method + " " + request.RequestUri!.AbsolutePath;
+            seen[key] = seen.GetValueOrDefault(key) + 1;
+            closeFlags.Add(request.Headers.ConnectionClose);
+            if (seen[key] == 1)
+                throw new HttpRequestException(HttpRequestError.ConnectionError, "synthetic reset",
+                    new IOException("transport", new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset)));
+            if (key.EndsWith("/status"))
+                return Task.FromResult(Json(new { protocol_version = 1, source_id = 1, source_name = "Синтетический", chunk_bytes = 4, max_file_bytes = 100 }));
+            return Task.FromResult(Json(new { upload_id = id, relative_path = "rphost_1/26112501.log", size_bytes = 3, received_bytes = 3, status = "queued", job_id = 7, error = (string?)null }));
+        }));
+        var traces = new List<string>();
+        using var client = new CollectorClient("https://localhost:8443", "synthetic-test-token", http, traces.Add);
+        Assert.Equal(1, (await client.Status()).ProtocolVersion);
+        await client.Register("rphost_1/26112501.log", 3, new string('a', 64));
+        await client.Chunk(id, 0, "abc"u8.ToArray());
+        Assert.Equal("queued", (await client.Complete(id)).Status);
+        await client.Get(id);
+        Assert.Equal(5, seen.Count);
+        Assert.True(seen.Values.All(count => count == 2), "Каждый идемпотентный запрос должен повториться ровно один раз");
+        Assert.True(closeFlags.Where((_, i) => i % 2 == 1).All(flag => flag == true), "Повтор должен запрашивать новое соединение");
+        Assert.True(traces.Any(x => x.Contains("ConnectionError") && x.Contains("SocketError.ConnectionReset")));
+
+        var persistentCalls = 0;
+        using var failingHttp = new HttpClient(new Handler(_ =>
+        {
+            persistentCalls++;
+            throw new HttpRequestException(HttpRequestError.ConnectionError, "still down",
+                new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused));
+        }));
+        using var failing = new CollectorClient("https://localhost:8443", "synthetic-test-token", failingHttp);
+        try { await failing.Status(); throw new Exception("Ожидался отказ после повтора"); }
+        catch (TransportException error)
+        {
+            Assert.Equal(2, persistentCalls);
+            Assert.True(error.Transient);
+            Assert.Equal(0, error.StatusCode);
+            Assert.Equal(HttpRequestError.ConnectionError, error.RequestError);
+            Assert.Equal(System.Net.Sockets.SocketError.ConnectionRefused, error.SocketError);
+            Assert.True(error.Message.Contains("ConnectionError") && error.Message.Contains("SocketError.ConnectionRefused"));
+        }
+    }
     public static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value), System.Text.Encoding.UTF8, "application/json") };
 }
 

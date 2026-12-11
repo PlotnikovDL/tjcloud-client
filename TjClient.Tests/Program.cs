@@ -36,11 +36,14 @@ tests.Add(("pass_id_survives_reopen_and_only_new_records_join_next_pass", QueueT
 tests.Add(("offline_batches_survive_deletion_restart_ack_loss_and_quota", QueueTests.Persistence));
 tests.Add(("transport_uses_exact_protocol_and_gzip_hash", TransportTests.Protocol));
 tests.Add(("transport_classifies_errors_without_response_secrets", TransportTests.Errors));
+tests.Add(("transport_retries_single_network_drop_and_records_error_kind", TransportTests.RetryAndNetworkDiagnostics));
 tests.Add(("engine_streams_file_then_polls_import_without_resending", EngineTests.Delivery));
+tests.Add(("engine_single_disconnect_recovers_without_backoff_or_errors", EngineTests.SingleDisconnectRecoversWithoutBackoff));
 tests.Add(("engine_resumes_lost_chunk_ack_and_persists_backoff", EngineTests.Resume));
 tests.Add(("changed_registered_file_becomes_conflict_without_replacement", EngineTests.ChangedFile));
 tests.Add(("profile_requires_bound_consent_and_dpapi_storage", ProfileTests.Protection));
 tests.Add(("real_https_rejects_wrong_ca_name_and_redirect", TlsTests.CertificateValidation));
+tests.Add(("real_https_handshake_reset_is_transient_and_retried", TlsTests.HandshakeResetIsTransient));
 tests.Add(("preview_and_reconfiguration_never_reuse_recipient_secret", ProfileTests.Reconfigure));
 tests.Add(("repeated_transient_without_progress_increases_backoff", EngineTests.Backoff));
 tests.Add(("published_file_waits_for_import_without_retry", EngineTests.WaitForImport));
@@ -50,12 +53,14 @@ tests.Add(("lost_complete_ack_does_not_repeat_import", EngineTests.LostComplete)
 tests.Add(("permanent_upload_errors_stop_and_do_not_backoff", EngineTests.PermanentErrors));
 tests.Add(("server_413_preserves_file_error_and_continues_queue", EngineTests.ServerSizeLimit));
 tests.Add(("wpf_restored_send_and_status_retry_for_accepted_file", TjClient.Wpf.WindowTests.RestoredSendAndAcceptedRetry));
+tests.Add(("wpf_transient_network_and_folder_errors_do_not_pause_observation", TjClient.Wpf.WindowTests.TransientErrorsDoNotPauseObservation));
 tests.Add(("pause_cancels_without_unconfirmed_offset", EngineTests.Cancellation));
 tests.Add(("new_files_baseline_is_taken_at_start_not_earlier_preview", QueueTests.ObservationBoundary));
 tests.Add(("accepted_upload_never_regresses_to_resend", EngineTests.StateRegression));
 tests.Add(("modified_since_covers_start_snapshot_and_late_historical_files", QueueTests.ModifiedSinceBoundary));
 tests.Add(("confirmed_history_and_live_ranges_do_not_overlap_after_restart", QueueTests.ConfirmedPeriod));
 tests.Add(("real_https_truncated_body_persists_retry_and_recovers_ack", ResponseBodyTests.TruncatedAcknowledgement));
+tests.Add(("real_https_single_disconnect_retries_on_new_connection", ResponseBodyTests.SingleDisconnectRetriesOnNewConnection));
 tests.Add(("real_https_overall_timeout_covers_body_and_preserves_cancellation", ResponseBodyTests.OverallTimeout));
 
 tests.Add(("reconcile_lost_complete_without_original_file", EngineTests.LostCompleteWithoutSource));
