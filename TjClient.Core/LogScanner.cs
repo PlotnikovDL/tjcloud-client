@@ -49,11 +49,23 @@ public static class LogScanner
                 if (!IsLogPath(relative)) continue;
                 var info = (FileInfo)entry;
                 // При открытом файле 1С размер из листинга каталога может отставать от фактического.
-                info.Refresh();
-                if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("Ссылки и точки повторного анализа в исходном пути запрещены.");
+                // Если 1С удалила устаревший файл во время обхода, пропускаем его без срыва цикла.
+                long length;
+                long modifiedTicks;
+                long createdTicks;
+                try
+                {
+                    info.Refresh();
+                    if (!info.Exists) continue;
+                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Ссылки и точки повторного анализа в исходном пути запрещены.");
+                    length = info.Length;
+                    modifiedTicks = info.LastWriteTimeUtc.Ticks;
+                    createdTicks = info.CreationTimeUtc.Ticks;
+                }
+                catch (FileNotFoundException) { continue; }
                 progress?.Invoke(++count);
-                if (info.Length != 0) yield return new(relative, info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks);
+                if (length != 0) yield return new(relative, length, modifiedTicks, createdTicks);
             }
         }
     }

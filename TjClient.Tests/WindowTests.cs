@@ -39,6 +39,28 @@ static class WindowTests
         }
         finally { window.DisposeTestWindow(); }
     });
+    public static void TransientErrorsDoNotPauseObservation() => CompactWindowTests.InSta(async () =>
+    {
+        using var fixture = new Fixture();
+        var root = Path.Combine(fixture.Root, "exports");
+        Directory.CreateDirectory(root);
+        var saved = new ClientProfile { Folder = root, Endpoint = "https://localhost", Token = "synthetic",
+            SourceId = 1, Running = true, IntervalSeconds = 86400 }.Approve();
+        ProtectedStore.Save(Path.Combine(fixture.Root, "settings.dpapi"), saved);
+        using (var queue = new QueueStore(Path.Combine(fixture.Root, saved.QueueKey + ".db")))
+            queue.BeginObservation(root, saved.Mode, saved.Since);
+        var server = new MemoryCollector();
+        using var http = new HttpClient(new Handler(server.Handle));
+        var window = new MainWindow(fixture.Root, false, p => new CollectorClient(p.Endpoint, p.Token, http,
+            new DiagnosticsLog(Path.Combine(fixture.Root, "diagnostics.log")).Write)) { ShowActivated = false };
+        try
+        {
+            window.Show();
+            await window.TestTransientErrorsKeepRunning(fixture, root, server);
+        }
+        finally { window.DisposeTestWindow(); }
+    });
+
     public static void RestoredSendAndAcceptedRetry() => CompactWindowTests.InSta(async () =>
     {
         foreach (var running in new[] { true, false })
@@ -168,6 +190,49 @@ public partial class MainWindow
         Assert.Equal(2, server.Registrations);
         Pause();
     }
+    internal async Task TestTransientErrorsKeepRunning(Fixture fixture, string root, MemoryCollector server)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while ((!running || busy) && DateTime.UtcNow < deadline) await Task.Delay(20);
+        Assert.True(!busy && running, "Наблюдение должно восстановиться при открытии окна");
+
+        // 1. Одиночный сетевой обрыв: повтор на новом соединении, без ошибок и паузы.
+        server.LoseChunkReplies = 1;
+        fixture.File("exports/rphost_1/26112501.log", "00:01.000001-0,EXCP,0,Descr=single-drop\n");
+        await Cycle();
+        Assert.True(running, "Одиночный обрыв не должен останавливать наблюдение");
+        Assert.Equal(1, server.Completions);
+
+        // 2. Постоянный сетевой обрыв: задержка без автопаузы, вид ошибки сохранён.
+        server.Intercept = _ => throw new HttpRequestException(HttpRequestError.ConnectionError, "still down",
+            new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset));
+        await Cycle();
+        Assert.True(running, "Сетевая ошибка не должна переводить клиент на паузу");
+        Assert.True(StatusText.Text.Contains("ConnectionError") && StatusText.Text.Contains("SocketError.ConnectionReset"), StatusText.Text);
+        server.Intercept = null;
+
+        // 3. Временная недоступность единственной локальной папки во время планового прохода не ставит на паузу.
+        Directory.Move(root, root + "-offline");
+        try
+        {
+            await Cycle();
+            Assert.True(running, "Временная недоступность локальной папки не должна ставить наблюдение на паузу");
+            Assert.True(StatusText.Text.Contains(root), StatusText.Text);
+        }
+        finally { Directory.Move(root + "-offline", root); }
+
+        // 4. Постоянный отказ авторизации (HTTP 401) переводит на паузу и записывает причину в diagnostics.log.
+        server.Intercept = _ => new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized);
+        await Cycle();
+        Assert.True(!running, "HTTP 401 должен останавливать наблюдение");
+        var diagPath = Path.Combine(stateDirectory, "diagnostics.log");
+        Assert.True(File.Exists(diagPath), "Ожидался файл diagnostics.log");
+        var diag = File.ReadAllText(diagPath);
+        Assert.True(diag.Contains("network-retry-ok"), diag);
+        Assert.True(diag.Contains("cycle-pause TransportException status=401"), diag);
+        Assert.True(!diag.Contains("synthetic"), "Секреты не должны попадать в diagnostics.log");
+    }
+
     internal async Task TestRestoredSendAndAcceptedRetry(Fixture fixture, MemoryCollector server, bool wasRunning)
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);

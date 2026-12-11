@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     private readonly string stateDirectory;
     private readonly string settingsPath;
     private readonly bool smoke;
+    private readonly DiagnosticsLog diagnostics;
     private readonly Func<ClientProfile, CollectorClient> createClient;
     private readonly Forms.NotifyIcon tray;
     private readonly System.Drawing.Icon trayIcon;
@@ -101,8 +102,24 @@ public partial class MainWindow : Window
     private void OperationFailed(Exception error, bool pause = false)
     {
         if (updateQuiescing && error is not OperationCanceledException) updateDrainFailed = true;
-        if (pause && !updateQuiescing) Pause();
+        if (pause && !updateQuiescing)
+        {
+            LogPauseReason(error);
+            Pause();
+        }
         StatusText.Text = Friendly(error);
+    }
+
+    private void LogPauseReason(Exception error)
+    {
+        if (error is TransportException transport)
+        {
+            var extra = transport.RequestError.HasValue ? $" request={transport.RequestError.Value}" : "";
+            if (transport.SocketError.HasValue) extra += $" socket={transport.SocketError.Value}";
+            diagnostics.Write($"cycle-pause TransportException status={transport.StatusCode} transient={transport.Transient}{extra}");
+            return;
+        }
+        diagnostics.Write($"cycle-pause {error.GetType().Name} hresult=0x{error.HResult:X8}");
     }
 
     public MainWindow(string stateDirectory, bool smoke, Func<ClientProfile, CollectorClient>? createClient = null,
@@ -110,7 +127,8 @@ public partial class MainWindow : Window
     {
         this.stateDirectory = stateDirectory;
         this.smoke = smoke;
-        this.createClient = createClient ?? (value => new CollectorClient(value.Endpoint, value.Token));
+        diagnostics = new DiagnosticsLog(Path.Combine(stateDirectory, "diagnostics.log"));
+        this.createClient = createClient ?? (value => new CollectorClient(value.Endpoint, value.Token, trace: diagnostics.Write));
         settingsPath = Path.Combine(stateDirectory, "settings.dpapi");
         InitializeComponent();
         Title += " - " + typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
@@ -285,7 +303,7 @@ public partial class MainWindow : Window
             active.RequireConsent();
             StatusText.Text = "Начинаю обход папок...";
             string?[] folderErrors;
-            try { folderErrors = await DeliverFolders(active, ct, verified); }
+            try { folderErrors = await DeliverFolders(active, ct, verified, scheduled: !startSchedule.HasValue && running); }
             catch (TransportException error) when (error.Transient && verified != null)
             {
                 // Позиции чтения уже сохранены. Плановый запуск продолжит передачу после восстановления связи.
