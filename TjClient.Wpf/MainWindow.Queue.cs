@@ -72,7 +72,10 @@ public partial class MainWindow
         private string Summary()
         {
             var parts = new List<string>();
-            if (ErrorCount > 0) parts.Add($"Ошибок: {ErrorCount}");
+            var quota = states.GetValueOrDefault(QueueState.QuotaExceeded);
+            var otherErrors = ErrorCount - quota;
+            if (quota > 0) parts.Add(otherErrors > 0 ? $"Квота: {quota}" : $"Квота исчерпана: {quota}");
+            if (otherErrors > 0) parts.Add($"Ошибок: {otherErrors}");
             if (states.TryGetValue(QueueState.Uploading, out var active)) parts.Add($"Передаются: {active}");
             if (parts.Count == 0)
             {
@@ -124,15 +127,17 @@ public partial class MainWindow
                     ArchiveFileCount = count,
                     UncompressedBytes = x.UncompressedBytes,
                     ArchiveSummary = sample,
+                    NextAttemptTicks = x.NextAttemptTicks,
                     HasError = x.State is QueueState.Error or QueueState.Conflict or QueueState.Expired or QueueState.ImportFailed
-                        or QueueState.ImportStatusUnavailable or QueueState.Retry || !string.IsNullOrWhiteSpace(x.Error)
+                        or QueueState.ImportStatusUnavailable or QueueState.Retry or QueueState.QuotaExceeded || !string.IsNullOrWhiteSpace(x.Error)
                 };
             }
             return new QueueRow(x.File.RelativePath, StateName(x.State), x.Offset, x.File.Size, x.DisplayNumber?.ToString() ?? "", x.Error)
             {
                 Key = x.UploadPath, Root = root, RangeStart = x.RangeStart, Code = x.State, ShowRoot = multiple,
+                NextAttemptTicks = x.NextAttemptTicks,
                 HasError = x.State is QueueState.Error or QueueState.Conflict or QueueState.Expired or QueueState.ImportFailed
-                    or QueueState.ImportStatusUnavailable or QueueState.Retry || !string.IsNullOrWhiteSpace(x.Error)
+                    or QueueState.ImportStatusUnavailable or QueueState.Retry or QueueState.QuotaExceeded || !string.IsNullOrWhiteSpace(x.Error)
             };
         }).ToList();
 
@@ -167,7 +172,7 @@ public partial class MainWindow
     private void UpdateRetryButton()
     {
         RetryButton.IsEnabled = !busy && !running && !updateQuiescing && QueueGrid.SelectedItem is QueueRow
-            { IsFolder: false, Code: QueueState.Expired or QueueState.Error or QueueState.ImportStatusUnavailable };
+            { IsFolder: false, Code: QueueState.Expired or QueueState.Error or QueueState.ImportStatusUnavailable or QueueState.QuotaExceeded };
     }
 
     private void QueueSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateRetryButton();

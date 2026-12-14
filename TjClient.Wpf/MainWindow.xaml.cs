@@ -256,12 +256,12 @@ public partial class MainWindow : Window
     private async void StartClick(object sender, RoutedEventArgs e) => await Start(true);
     private async void SendClick(object sender, RoutedEventArgs e)
     {
-        if (profile.ConsentBinding.Length != 0) await Cycle();
+        if (profile.ConsentBinding.Length != 0) await Cycle(retryQuotaNow: true);
         else await Start(false);
     }
     private Task Start(bool schedule) => Cycle(schedule);
 
-    private async Task Cycle(bool? startSchedule = null)
+    private async Task Cycle(bool? startSchedule = null, bool retryQuotaNow = false)
     {
         if (busy) return;
         using var operation = AdmitOperation();
@@ -303,7 +303,8 @@ public partial class MainWindow : Window
             active.RequireConsent();
             StatusText.Text = "Начинаю обход папок...";
             string?[] folderErrors;
-            try { folderErrors = await DeliverFolders(active, ct, verified, scheduled: !startSchedule.HasValue && running); }
+            bool quotaExceeded;
+            try { (folderErrors, quotaExceeded) = await DeliverFolders(active, ct, verified, scheduled: !startSchedule.HasValue && running, retryQuotaNow: retryQuotaNow); }
             catch (TransportException error) when (error.Transient && verified != null)
             {
                 // Позиции чтения уже сохранены. Плановый запуск продолжит передачу после восстановления связи.
@@ -318,7 +319,13 @@ public partial class MainWindow : Window
                 return;
             }
             failures = 0;
-            StatusText.Text = running ? "Наблюдение включено. После импорта порция исчезнет из очереди." : "Отправка сейчас завершена. Периодическое наблюдение на паузе.";
+            StatusText.Text = quotaExceeded
+                ? (running
+                    ? "Сервер не принимает журналы: исчерпана квота приёма. Наблюдение включено, клиент повторит отправку примерно через час."
+                    : "Сервер не принимает журналы: исчерпана квота приёма. Включите наблюдение или нажмите «Отправить сейчас» позже.")
+                : (running
+                    ? "Наблюдение включено. После импорта порция исчезнет из очереди."
+                    : "Отправка сейчас завершена. Периодическое наблюдение на паузе.");
         }
         catch (OperationCanceledException) { startIntentPending = false; StatusText.Text = "На паузе. Подтверждённые смещения сохранены."; }
         catch (TransportException error) when (error.Transient)
@@ -391,7 +398,7 @@ public partial class MainWindow : Window
             using (var queue = OpenQueue(profile with { Folder = selectedFolder.Path }))
             {
                 var item = queue.All().Single(x => x.UploadPath == row.Key);
-                if (item.State is not (QueueState.Expired or QueueState.Error or QueueState.ImportStatusUnavailable)) throw new InvalidOperationException("Выберите истёкшую передачу, ошибку или файл с недоступным статусом импорта.");
+                if (item.State is not (QueueState.Expired or QueueState.Error or QueueState.ImportStatusUnavailable or QueueState.QuotaExceeded)) throw new InvalidOperationException("Выберите истёкшую передачу, ошибку, отказ по квоте или файл с недоступным статусом импорта.");
                 var accepted = item.JobId != null || item.State == QueueState.ImportStatusUnavailable;
                 if (accepted && item.UploadId == null)
                     throw new InvalidOperationException($"Файл принят. Проверьте задание {item.DisplayNumber} на сайте.");
@@ -457,6 +464,7 @@ public partial class MainWindow : Window
     private static string StateName(QueueState state) => state switch
     {
         QueueState.Baseline => "Существовал до наблюдения", QueueState.Pending => "Ожидает отправки", QueueState.Uploading => "Передаётся", QueueState.Retry => "Ожидает повтора",
+        QueueState.QuotaExceeded => "Квота сервера - повтор",
         QueueState.AwaitingImport => "Принят, ждёт обработки", QueueState.Delivered => "Получено сервером", QueueState.Importing => "Импортируется", QueueState.Imported => "Импортировано", QueueState.ImportFailed => "Ошибка импорта",
         QueueState.ImportStatusUnavailable => "Принято - статус импорта недоступен",
         QueueState.Expired => "Истекла - нужен повтор", QueueState.Conflict => "Конфликт - остановлено", _ => "Ошибка файла"
@@ -531,6 +539,7 @@ public sealed record QueueRow(string Path, string State, long Offset, long Size,
     public QueueState Code { get; init; }
     public bool ShowRoot { get; init; }
     public bool HasError { get; init; }
+    public long NextAttemptTicks { get; init; }
     public int ArchiveFileCount { get; init; }
     public long UncompressedBytes { get; init; }
     public string? ArchiveSummary { get; init; }
@@ -563,5 +572,8 @@ public sealed record QueueRow(string Path, string State, long Offset, long Size,
         + $"\nПередано: {Offset:N0} / {Size:N0} Б"
         + (string.IsNullOrEmpty(ArchiveSummary) ? "" : "\nФайлы:\n" + ArchiveSummary)
         + (Job.Length == 0 ? "" : "\nЗадание: " + Job)
+        + (Code == QueueState.QuotaExceeded && NextAttemptTicks > 0
+            ? $"\nСледующая попытка: {new DateTimeOffset(NextAttemptTicks, TimeSpan.Zero).ToLocalTime():HH:mm}"
+            : "")
         + (Error.Length == 0 ? "" : "\n" + Error);
 }
