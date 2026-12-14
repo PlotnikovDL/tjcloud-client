@@ -79,6 +79,58 @@ if ($PrepareOnly) { Write-Host 'PREPARED_NOT_EXECUTED: no installer was run.'; r
 $key = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($metadata.ProductCode)"
 $defaultInstall = Join-Path $env:ProgramFiles 'TJCloudClient'
 if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $defaultInstall) -or (Get-Process -Name TjCloudClient -ErrorAction SilentlyContinue)) { throw 'Unexpected existing client or registration. Nothing will be stopped or overwritten.' }
+Add-Type -AssemblyName System.Drawing
+if (-not ('E2EWindowCapture' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Drawing @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class E2EWindowCapture {
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder text, int length);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out Rect rect);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hWnd, IntPtr dc, uint flags);
+    struct Rect { public int Left, Top, Right, Bottom; }
+    public static bool SaveVisibleWindow(int[] pids, string classFilter, string outputPath) {
+        var allowed = new HashSet<uint>();
+        foreach (var pid in pids) allowed.Add((uint)pid);
+        IntPtr found = IntPtr.Zero;
+        Rect foundRect = default;
+        EnumWindows((hWnd, _) => {
+            if (!IsWindowVisible(hWnd)) return true;
+            GetWindowThreadProcessId(hWnd, out uint pid);
+            if (!allowed.Contains(pid)) return true;
+            if (!string.IsNullOrEmpty(classFilter)) {
+                var cls = new StringBuilder(128);
+                GetClassName(hWnd, cls, cls.Capacity);
+                if (!string.Equals(cls.ToString(), classFilter, StringComparison.Ordinal)) return true;
+            }
+            if (!GetWindowRect(hWnd, out Rect rect)) return true;
+            if (rect.Right - rect.Left < 100 || rect.Bottom - rect.Top < 80) return true;
+            found = hWnd;
+            foundRect = rect;
+            return false;
+        }, IntPtr.Zero);
+        if (found == IntPtr.Zero) return false;
+        using var image = new Bitmap(foundRect.Right - foundRect.Left, foundRect.Bottom - foundRect.Top);
+        using var graphics = Graphics.FromImage(image);
+        var dc = graphics.GetHdc();
+        bool ok;
+        try { ok = PrintWindow(found, dc, 2); }
+        finally { graphics.ReleaseHdc(dc); }
+        if (!ok) return false;
+        image.Save(outputPath, ImageFormat.Png);
+        return true;
+    }
+}
+'@
+}
 function Wait-Record([string]$Path, [int]$Seconds = 120) {
     $until = [DateTime]::UtcNow.AddSeconds($Seconds)
     while ([DateTime]::UtcNow -lt $until) {
@@ -135,7 +187,7 @@ function Invoke-Installer([string]$Path, [string[]]$Arguments) {
     finally { $p.Dispose() }
 }
 $results = @()
-foreach ($scenario in @('running', 'paused', 'tampered')) {
+foreach ($scenario in (@('running', 'paused', 'tampered') + @('reboot-pending'))) {
     if (Test-Path -LiteralPath $key) { throw 'Unexpected installer registration before scenario.' }
     $case = Join-Path $root "$scenario [ab] ! % & spaces"
     New-Item -ItemType Directory -Path $case | Out-Null
@@ -156,6 +208,11 @@ foreach ($scenario in @('running', 'paused', 'tampered')) {
     $updateInstaller = $null
     $priorConfig = $env:TJCLIENT_UPDATER_E2E_CONFIG
     $installerPids = [Collections.Generic.HashSet[int]]::new()
+    $rebootKeyCreated = $false
+    $pendingSaved = $false
+    $pendingExisted = $false
+    $pendingOriginal = $null
+    $pendingKind = [Microsoft.Win32.RegistryValueKind]::MultiString
     try {
         $ready = Wait-Record (Join-Path $case 'server-ready.json') 30
         if ($ready.pid -ne $server.Id -or $ready.version -cne $newVersion) { throw 'Wrong server identity or target version.' }
@@ -165,6 +222,26 @@ foreach ($scenario in @('running', 'paused', 'tampered')) {
         if ($oldAssemblyVersion -cne '0.9.0.0') { throw 'Old assembly version mismatch.' }
         $oldPayloadHash = (Get-FileHash -LiteralPath (Join-Path $destination 'TjClient.Tests.dll')).Hash
         $newAssemblyVersion = $null
+        if ($scenario -eq 'reboot-pending') {
+            $wuPath = 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+            $existingWu = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($wuPath, $false)
+            if ($null -eq $existingWu) {
+                $createdWu = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($wuPath)
+                if ($null -ne $createdWu) { $createdWu.Close() }
+                $rebootKeyCreated = $true
+            } else { $existingWu.Close() }
+            $smKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager', $true)
+            try {
+                $pendingOriginal = $smKey.GetValue('PendingFileRenameOperations', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                $pendingExisted = ($null -ne $pendingOriginal)
+                if ($pendingExisted) { $pendingKind = $smKey.GetValueKind('PendingFileRenameOperations') }
+                $pendingSaved = $true
+                $entries = @()
+                if ($pendingExisted) { $entries += @($pendingOriginal) }
+                $entries += @('\??\C:\Windows\Temp\tjcloud-unrelated-reboot.tmp', '')
+                $smKey.SetValue('PendingFileRenameOperations', [string[]]$entries, [Microsoft.Win32.RegistryValueKind]::MultiString)
+            } finally { $smKey.Close() }
+        }
         $env:TJCLIENT_UPDATER_E2E_CONFIG = Join-Path $case 'client.dpapi'
         $old = Start-LiteralProcess -FilePath (Join-Path $destination 'TjCloudClient.exe') -WorkingDirectory $destination -RedirectStandardOutput (Join-Path $case 'old.stdout.log') -RedirectStandardError (Join-Path $case 'old.stderr.log')
         $oldStartFileTime = $old.StartTime.ToFileTimeUtc().ToString([Globalization.CultureInfo]::InvariantCulture)
@@ -182,7 +259,7 @@ foreach ($scenario in @('running', 'paused', 'tampered')) {
                     $observation = Join-Path $case 'installer-observed.json'
                     if (-not (Test-Path -LiteralPath $observation)) {
                         $commandLine = $process.CommandLine
-                        foreach ($argument in @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', '/RESTARTCLIENT=1')) {
+                        foreach ($argument in @('/SILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', '/RESTARTCLIENT=1')) {
                             if ($commandLine -notmatch ('(?i)(?:^|\s)' + [regex]::Escape($argument) + '(?=\s|$)')) { throw 'Installer arguments differ from the automatic update contract.' }
                         }
                         $pidArguments = [regex]::Matches($commandLine, '(?i)(?:^|\s)/WAITPID=([0-9]+)(?=\s|$)')
@@ -195,6 +272,7 @@ foreach ($scenario in @('running', 'paused', 'tampered')) {
                         $readyEvent = [Threading.EventWaitHandle]::OpenExisting("$eventPrefix.Ready")
                         $abortEvent = $null
                         $stoppedEvent = $null
+                        $installerWindowObserved = $false
                         try {
                             $abortEvent = [Threading.EventWaitHandle]::OpenExisting("$eventPrefix.Abort")
                             $stoppedEvent = [Threading.EventWaitHandle]::OpenExisting("$eventPrefix.Stopped")
@@ -202,6 +280,10 @@ foreach ($scenario in @('running', 'paused', 'tampered')) {
                             while ([DateTime]::UtcNow -lt $holdUntil) {
                                 if (-not $readyEvent.WaitOne(0) -or $abortEvent.WaitOne(0) -or $stoppedEvent.WaitOne(0)) { throw 'Installer is not in the validated ready/wait state.' }
                                 if ($old.HasExited -or (Get-FileHash -LiteralPath (Join-Path $destination 'TjClient.Tests.dll')).Hash -cne $oldPayloadHash) { throw 'Installer changed payload before the old PID exited.' }
+                                if (-not $installerWindowObserved) {
+                                    $installerTree = @([int]$process.ProcessId) + @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.ProcessId)" | ForEach-Object { [int]$_.ProcessId })
+                                    $installerWindowObserved = [E2EWindowCapture]::SaveVisibleWindow([int[]]$installerTree, 'TWizardForm', (Join-Path $case 'installer-progress.png'))
+                                }
                                 Start-Sleep -Milliseconds 100
                             }
                         }
@@ -210,7 +292,7 @@ foreach ($scenario in @('running', 'paused', 'tampered')) {
                             if ($null -ne $abortEvent) { $abortEvent.Dispose() }
                             if ($null -ne $stoppedEvent) { $stoppedEvent.Dispose() }
                         }
-                        $observed = @{ installerPid = [int]$process.ProcessId; installerCommandLine = $commandLine; installerSha256 = $ready.installerHash; oldPid = $old.Id; oldStartFileTime = $oldStartFileTime; readyObserved = $true; oldStillAlive = $true; oldPayloadUnchanged = $true; requiredArgumentsPresent = $true; oldPidArgumentPresent = $true }
+                        $observed = @{ installerPid = [int]$process.ProcessId; installerCommandLine = $commandLine; installerSha256 = $ready.installerHash; oldPid = $old.Id; oldStartFileTime = $oldStartFileTime; readyObserved = $true; oldStillAlive = $true; oldPayloadUnchanged = $true; requiredArgumentsPresent = $true; oldPidArgumentPresent = $true; installerWindowObserved = $installerWindowObserved }
                         $observed | ConvertTo-Json | Set-Content -LiteralPath "$observation.tmp"
                         Move-Item -LiteralPath "$observation.tmp" -Destination $observation
                     }
@@ -224,7 +306,7 @@ foreach ($scenario in @('running', 'paused', 'tampered')) {
             if ($report.status -cne 'TAMPER_REJECTED' -or $installerPids.Count -ne 0 -or $old.HasExited -or (Get-ItemProperty $key).DisplayVersion -cne '0.9.0') { throw 'Tampered package did not fail closed.' }
         } else {
             $observed = Wait-Record (Join-Path $case 'installer-observed.json') 1
-            if ($observed.oldPid -ne $old.Id -or $observed.oldStartFileTime -cne $oldStartFileTime -or -not $observed.readyObserved -or -not $observed.oldStillAlive -or -not $observed.oldPayloadUnchanged) { throw 'Installer PID-wait evidence is missing.' }
+            if ($observed.oldPid -ne $old.Id -or $observed.oldStartFileTime -cne $oldStartFileTime -or -not $observed.readyObserved -or -not $observed.oldStillAlive -or -not $observed.oldPayloadUnchanged -or -not $observed.installerWindowObserved) { throw 'Installer PID-wait or visible progress window evidence is missing.' }
             $oldStart = Wait-Record (Join-Path $case 'old-start.json') 1
             $drained = Wait-Record (Join-Path $case 'old-drained.json') 1
             $closed = Wait-Record (Join-Path $case 'old-close.json') 1
@@ -242,6 +324,7 @@ foreach ($scenario in @('running', 'paused', 'tampered')) {
             }
             $runtime = @($new.Modules | Where-Object ModuleName -eq 'coreclr.dll')
             if ($runtime.Count -ne 1 -or -not $runtime[0].FileName.StartsWith($destination + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Restart did not load self-contained runtime.' }
+            if (-not [E2EWindowCapture]::SaveVisibleWindow(@([int]$new.Id), '', (Join-Path $case 'reopened-client-window.png'))) { throw 'Reopened client window screenshot failed.' }
         }
         [IO.File]::WriteAllText((Join-Path $case 'client-stop'), 'stop')
         $client = if ($null -ne $new) { $new } else { $old }
@@ -250,6 +333,20 @@ foreach ($scenario in @('running', 'paused', 'tampered')) {
         $results += @{ scenario = $scenario; status = $report.status; oldPid = $old.Id; newPid = $report.pid; oldAssemblyVersion = $oldAssemblyVersion; newAssemblyVersion = $newAssemblyVersion; observedInstallerLaunches = $installerPids.Count }
     }
     finally {
+        if ($pendingSaved) {
+            $smRestore = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager', $true)
+            try {
+                if ($pendingExisted) { $smRestore.SetValue('PendingFileRenameOperations', $pendingOriginal, $pendingKind) }
+                else { $smRestore.DeleteValue('PendingFileRenameOperations', $false) }
+            } finally { $smRestore.Close() }
+        }
+        if ($rebootKeyCreated) {
+            $wuParent = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update', $true)
+            if ($null -ne $wuParent) {
+                try { $wuParent.DeleteSubKey('RebootRequired', $false) }
+                finally { $wuParent.Close() }
+            }
+        }
         $env:TEMP = $priorTemp
         $env:TMP = $priorTmp
         $env:TJCLIENT_UPDATER_E2E_CONFIG = $priorConfig

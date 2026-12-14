@@ -499,7 +499,7 @@ public partial class MainWindow : Window
         Pause();
         var wait = Stopwatch.StartNew();
         while (busy && wait.Elapsed < TimeSpan.FromSeconds(2)) await Task.Delay(50);
-        exiting = true; timer.Stop(); Close(); Application.Current.Shutdown();
+        exiting = true; timer.Stop(); CloseUpdateProgress(); Close(); Application.Current.Shutdown();
     }
     private async Task Smoke()
     {

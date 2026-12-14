@@ -100,6 +100,10 @@ tests.Add(("updater_consent_revocation_detaches_authorization_generation", Updat
 tests.Add(("updater_ui_consent_checkbox_manual_separate_and_visible", TjClient.Wpf.UpdateUiTests.Surface));
 tests.Add(("updater_cancel_elevation_before_ready_resumes", RuntimeRegressionTests.CancelElevation));
 tests.Add(("updater_offer_wpf_later_close_and_install", TjClient.Wpf.UpdateUiTests.Offer));
+tests.Add(("updater_progress_backend_reports_stages_and_silent_mode", TjClient.Wpf.UpdateProgressTests.BackendReportsStagesOnValidUpdate));
+tests.Add(("updater_progress_backend_reports_uac_decline", TjClient.Wpf.UpdateProgressTests.BackendReportsDeclinedOnUacCancel));
+tests.Add(("updater_progress_backend_reports_signature_and_download_failure", TjClient.Wpf.UpdateProgressTests.BackendReportsFailedOnSignatureAndDownloadError));
+tests.Add(("updater_progress_wpf_window_lifecycle_and_outcomes", TjClient.Wpf.UpdateProgressTests.WpfProgressWindowLifecycleAndOutcomes));
 tests.Add(("updater_postpone_preserves_transfer_and_retry", SignedUpdateTests.PostponeAndRetry));
 tests.Add(("updater_ui_production_factory_and_smoke_isolation", TjClient.Wpf.UpdateUiTests.ProductionWiring));
 tests.Add(("updater_harness01_production_authorization_connected", UpdaterHarnessRegressionTests.AuthorizationConnected));

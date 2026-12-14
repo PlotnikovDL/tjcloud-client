@@ -221,13 +221,16 @@ internal static class UpdaterIntegration
                             window.UpdaterAssertIntent(config.Running);
                             ProfileUnchanged(root);
                             Require(coordinator!.Consent == true, "CONSENT_PERSISTED");
+                            Require(window.IsVisible && window.WindowState == WindowState.Normal &&
+                                window.Title.Contains(Version, StringComparison.Ordinal), "REOPENED_WINDOW_VISIBLE_WITH_VERSION");
+                            CaptureElement(window, FileAt(root, "reopened-client.png"));
                             var stats = Read<UpdaterIntegrationServer.Statistics>(root, "collector-stats.json");
                             Require(stats.Registrations == 1 && stats.Completions == (config.Running ? 1 : 0), "NO_DUPLICATE_ACCEPTED_UPLOAD");
                             Require(stats.CancelledStalls == 1, "OLD_REQUEST_CANCELLED");
                             Require(stats.Bytes == (config.Running ? stats.Size : 4), "SERVER_OFFSET_MATCH");
                             Write(root, "new-pass.json", new { status = "PASS", pid = Environment.ProcessId, version = Version,
                                 running = config.Running, stats.Registrations, stats.Completions, stats.Bytes, profileUnchanged = true,
-                                queueIdentityPreserved = true, consentReused = true });
+                                queueIdentityPreserved = true, consentReused = true, windowVisible = true, title = window.Title });
                         }
                         else if (config.Tamper)
                         {
@@ -237,6 +240,10 @@ internal static class UpdaterIntegration
                             var lastOutcome = await coordinator!.CheckAsync();
                             Require(observed.Prepared == 0 && observed.Closed == 0, "TAMPER_NO_PREPARE_OR_CLOSE");
                             Require(lastOutcome == UpdateOutcome.Failed, "TAMPER_FAILURE_OUTCOME");
+                            Require(observed.HasStage(UpdateStage.Failed), "TAMPER_PROGRESS_FAILED");
+                            var failedDialog = Application.Current.Windows.OfType<UpdateProgress>().SingleOrDefault();
+                            Require(failedDialog != null && failedDialog.IsVisible && failedDialog.CurrentStage == UpdateStage.Failed, "TAMPER_PROGRESS_WINDOW_VISIBLE");
+                            CaptureElement((FrameworkElement)failedDialog!.Content, FileAt(root, "update-failed.png"));
                             await Wait(root, "tampered-download.json");
                             using var download = JsonDocument.Parse(File.ReadAllText(FileAt(root, "tampered-download.json")));
                             Require(download.RootElement.GetProperty("bytes").GetInt64() > 0 &&
@@ -272,6 +279,18 @@ internal static class UpdaterIntegration
         return result.Task;
     }
     private static void Fail(string root, string stage, Exception error) => Write(root, "client-failure.json", new { stage, error = error.GetType().Name, pid = Environment.ProcessId, version = Version });
+    private static void CaptureElement(FrameworkElement element, string path)
+    {
+        element.UpdateLayout();
+        var width = Math.Max(1, (int)Math.Ceiling(element.ActualWidth));
+        var height = Math.Max(1, (int)Math.Ceiling(element.ActualHeight));
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(width, height, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        bitmap.Render(element);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        using var file = File.Create(path);
+        encoder.Save(file);
+    }
     private sealed class Reroute(Config config, HttpMessageHandler inner) : DelegatingHandler(inner)
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -289,6 +308,13 @@ internal static class UpdaterIntegration
     private sealed class ObservedLifetime(string root, string targetVersion, Func<MainWindow> getWindow) : IUpdateLifetime
     {
         public int Prepared, Closed;
+        private readonly System.Collections.Concurrent.ConcurrentQueue<UpdateStage> stages = new();
+        public bool HasStage(UpdateStage stage) => stages.Contains(stage);
+        public void ReportProgress(UpdateProgressInfo progress)
+        {
+            stages.Enqueue(progress.Stage);
+            ((IUpdateLifetime)getWindow()).ReportProgress(progress);
+        }
         public Task<bool> ConfirmAsync(string installed, string available, CancellationToken token)
         {
             Require(installed == Version && available == targetVersion, "OFFER_VERSIONS");
@@ -321,6 +347,12 @@ internal static class UpdaterIntegration
         {
             Require(++Closed == 1 && Prepared == 1, "SINGLE_HANDOFF");
             getWindow().UpdaterAssertDrained();
+            await getWindow().Dispatcher.InvokeAsync(() =>
+            {
+                var progress = Application.Current.Windows.OfType<UpdateProgress>().SingleOrDefault();
+                Require(progress != null && progress.IsVisible && progress.CurrentStage == UpdateStage.Installing, "PROGRESS_WINDOW_AT_HANDOFF");
+                CaptureElement((FrameworkElement)progress!.Content, FileAt(root, "update-progress.png"));
+            });
             // Hold the drained old process alive until the observer sees the real installer waiting.
             Write(root, "old-close-enter.json", new { pid = Environment.ProcessId, version = Version });
             await Wait(root, "installer-observed.json", 30);

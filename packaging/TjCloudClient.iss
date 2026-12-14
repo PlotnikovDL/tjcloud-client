@@ -50,7 +50,7 @@ Source: "{#PublishDirectory}\*"; DestDir: "{app}"; Flags: ignoreversion recurses
 Name: "{group}\{#ProductName}"; Filename: "{app}\TjCloudClient.exe"
 
 [Run]
-Filename: "{app}\TjCloudClient.exe"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: ShouldRestartClient
+Filename: "{app}\TjCloudClient.exe"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: ShouldRestartClient; StatusMsg: "Запуск TJ Cloud Client..."
 
 [Code]
 function OpenProcess(DesiredAccess: DWORD; InheritHandle: BOOL; ProcessId: DWORD): THandle;
@@ -70,10 +70,95 @@ var
   ParentProcess, ParentReady, ParentAbort, ParentStopped: THandle;
   ParentWaitChecked: Boolean;
   ParentWaitResult: String;
+  RestartBlockedByReboot: Boolean;
 
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{12ca27e9-70d7-48f0-b0ac-350146b5578a}_is1';
   LegacyMessage = 'Закройте клиент и удалите прежнюю версию для текущего пользователя через параметры Windows. Профиль и очередь сохранятся. Затем снова запустите этот установщик.';
+
+function IsVerySilent: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(I), '/VERYSILENT') = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function IsRestartClientRequested: Boolean;
+var
+  I, Requests: Integer;
+begin
+  Result := False;
+  Requests := 0;
+  for I := 1 to ParamCount do
+  begin
+    if ParamStr(I) = '/RESTARTCLIENT=1' then
+      Requests := Requests + 1
+    else if Pos('/RESTARTCLIENT', Uppercase(ParamStr(I))) = 1 then
+      Exit;
+  end;
+  Result := Requests = 1;
+end;
+
+function NormalizePendingPath(Value: String): String;
+begin
+  Result := Trim(Value);
+  if (Length(Result) > 0) and (Copy(Result, 1, 1) = '!') then
+    Delete(Result, 1, 1);
+  StringChangeEx(Result, '/', '\', True);
+  if (Copy(Result, 1, 4) = '\??\') or (Copy(Result, 1, 4) = '\\?\') then
+    Delete(Result, 1, 4);
+  Result := Uppercase(RemoveBackslashUnlessRoot(Result));
+end;
+
+function PendingValueTargetsApp(ValueName, AppDir, AppPrefix: String): Boolean;
+var
+  Pending, Entry, Normalized: String;
+  NullPos: Integer;
+begin
+  Result := False;
+  if not RegQueryMultiStringValue(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager', ValueName, Pending) then
+    Exit;
+  while Length(Pending) > 0 do
+  begin
+    NullPos := Pos(#0, Pending);
+    if NullPos > 0 then
+    begin
+      Entry := Copy(Pending, 1, NullPos - 1);
+      Delete(Pending, 1, NullPos);
+    end
+    else
+    begin
+      Entry := Pending;
+      Pending := '';
+    end;
+    Normalized := NormalizePendingPath(Entry);
+    if (Normalized <> '') and ((Normalized = AppDir) or (Pos(AppPrefix, Normalized) = 1)) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function AppHasPendingFileRename: Boolean;
+var
+  AppDir, AppPrefix: String;
+begin
+  Result := False;
+  AppDir := Uppercase(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+  if AppDir = '' then Exit;
+  AppPrefix := AddBackslash(AppDir);
+  Result := PendingValueTargetsApp('PendingFileRenameOperations', AppDir, AppPrefix) or
+            PendingValueTargetsApp('PendingFileRenameOperations2', AppDir, AppPrefix);
+end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
 begin
@@ -151,6 +236,13 @@ begin
     ActualStarted := (Int64(Creation.dwHighDateTime) shl 32) or Creation.dwLowDateTime;
     if ActualStarted <> Started then Exit;
     if WaitForSingleObject(ParentAbort, 0) <> $102 then Exit;
+    if (WizardForm <> nil) and not IsVerySilent then
+    begin
+      WizardForm.PreparingLabel.Visible := True;
+      WizardForm.PreparingLabel.Caption := 'Завершение предыдущей версии TJ Cloud Client...';
+      WizardForm.StatusLabel.Caption := 'Завершение предыдущей версии TJ Cloud Client...';
+      WizardForm.Refresh;
+    end;
     if not SetEvent(ParentReady) then Exit;
     Waited := 0;
     while Waited < 60000 do
@@ -187,23 +279,26 @@ begin
 end;
 
 function ShouldRestartClient: Boolean;
-var
-  I, Requests: Integer;
 begin
   Result := False;
-  Requests := 0;
-  for I := 1 to ParamCount do
+  RestartBlockedByReboot := False;
+  if not IsRestartClientRequested then
+    Exit;
+  if AppHasPendingFileRename then
   begin
-    if ParamStr(I) = '/RESTARTCLIENT=1' then
-      Requests := Requests + 1
-    else if Pos('/RESTARTCLIENT', Uppercase(ParamStr(I))) = 1 then
-      Exit;
+    RestartBlockedByReboot := True;
+    Exit;
   end;
-  if Requests <> 1 then
-    Exit;
-  if RegValueExists(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager', 'PendingFileRenameOperations') or
-     RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') or
-     RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') then
-    Exit;
   Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssDone) and RestartBlockedByReboot and not IsVerySilent then
+  begin
+    TaskDialogMsgBox(
+      'Требуется перезагрузка Windows',
+      'Обновление TJ Cloud Client установлено, но часть файлов в папке программы заменится только после перезагрузки Windows. Поэтому клиент сейчас не открыт. Перезагрузите компьютер в удобное время и затем запустите TJ Cloud Client. Автоматическая перезагрузка не выполняется.',
+      mbInformation, MB_OK, ['Понятно, перезагружу позже'], 0);
+  end;
 end;

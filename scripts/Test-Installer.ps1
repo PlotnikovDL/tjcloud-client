@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$SetupPath,
     [Parameter(Mandatory)][string]$PublishDirectory,
@@ -128,6 +128,137 @@ try {
     $started = $reports[0] | ConvertFrom-Json
     if ($started.executable -ne (Join-Path $probeDestination 'TjCloudClient.exe') -or $started.directory -ne $probeDestination) { throw 'Restart used the wrong executable or working directory.' }
     if ((Get-ItemProperty $key).DisplayVersion -ne $metadata.Version) { throw 'New probe version was not installed.' }
+
+    # Unrelated OS reboot-pending markers must NOT block reopening when {app} files themselves are clean.
+    Remove-Item -LiteralPath $report
+    $wuPath = 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+    $wuCreated = $false
+    $smSaved = $false
+    $smExisted = $false
+    $smOriginal = $null
+    $smKind = [Microsoft.Win32.RegistryValueKind]::MultiString
+    try {
+        $existingWu = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($wuPath, $false)
+        if ($null -eq $existingWu) {
+            $createdWu = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($wuPath)
+            if ($null -ne $createdWu) { $createdWu.Close() }
+            $wuCreated = $true
+        } else { $existingWu.Close() }
+        $smKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager', $true)
+        try {
+            $smOriginal = $smKey.GetValue('PendingFileRenameOperations', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $smExisted = ($null -ne $smOriginal)
+            if ($smExisted) { $smKind = $smKey.GetValueKind('PendingFileRenameOperations') }
+            $smSaved = $true
+            $entries = @()
+            if ($smExisted) { $entries += @($smOriginal) }
+            $entries += @('\??\C:\Windows\Temp\tjcloud-unrelated-probe.tmp', '')
+            $smKey.SetValue('PendingFileRenameOperations', [string[]]$entries, [Microsoft.Win32.RegistryValueKind]::MultiString)
+        } finally { $smKey.Close() }
+
+        Invoke-ProbeSetup $RestartProbeSetupPath @('/RESTARTCLIENT=1')
+        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        while (-not (Test-Path $report) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        if (-not (Test-Path $report)) { throw 'Unrelated OS reboot-pending markers blocked guarded client reopen.' }
+        $unrelatedReports = @(Get-Content $report)
+        if ($unrelatedReports.Count -ne 1) { throw 'Expected exactly one guarded restart under unrelated reboot-pending.' }
+    }
+    finally {
+        if ($smSaved) {
+            $smRestore = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager', $true)
+            try {
+                if ($smExisted) { $smRestore.SetValue('PendingFileRenameOperations', $smOriginal, $smKind) }
+                else { $smRestore.DeleteValue('PendingFileRenameOperations', $false) }
+            } finally { $smRestore.Close() }
+        }
+        if ($wuCreated) {
+            $wuParent = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update', $true)
+            if ($null -ne $wuParent) {
+                try { $wuParent.DeleteSubKey('RebootRequired', $false) }
+                finally { $wuParent.Close() }
+            }
+        }
+    }
+
+    # A pending file rename targeting {app} genuinely requires a reboot: do NOT launch, explain clearly in /SILENT without rebooting Windows, and stay non-blocking in /VERYSILENT.
+    Remove-Item -LiteralPath $report
+    $appSaved = $false
+    $appExisted = $false
+    $appOriginal = $null
+    $appKind = [Microsoft.Win32.RegistryValueKind]::MultiString
+    try {
+        $smKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager', $true)
+        try {
+            $appOriginal = $smKey.GetValue('PendingFileRenameOperations', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $appExisted = ($null -ne $appOriginal)
+            if ($appExisted) { $appKind = $smKey.GetValueKind('PendingFileRenameOperations') }
+            $appSaved = $true
+            $entries = @()
+            if ($appExisted) { $entries += @($appOriginal) }
+            $entries += @("\??\$probeDestination\TjCloudClient.exe", '')
+            $smKey.SetValue('PendingFileRenameOperations', [string[]]$entries, [Microsoft.Win32.RegistryValueKind]::MultiString)
+        } finally { $smKey.Close() }
+
+        $silentArgs = @('/SILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', '/NOICONS', "/DIR=`"$probeDestination`"", '/RESTARTCLIENT=1')
+        $silentSetup = Start-Process -FilePath $RestartProbeSetupPath -ArgumentList $silentArgs -PassThru
+        try {
+            $dialog = $null
+            $okButton = $null
+            $waitUntil = [DateTime]::UtcNow.AddSeconds(45)
+            while ([DateTime]::UtcNow -lt $waitUntil -and $null -eq $okButton) {
+                if ($silentSetup.HasExited) { throw "Reboot-required /SILENT setup exited prematurely without showing explanation dialog: $($silentSetup.ExitCode)" }
+                $ownedPids = [Collections.Generic.HashSet[uint32]]::new()
+                [void]$ownedPids.Add([uint32]$silentSetup.Id)
+                foreach ($child in Get-CimInstance Win32_Process -Filter "ParentProcessId=$($silentSetup.Id)") {
+                    [void]$ownedPids.Add([uint32]$child.ProcessId)
+                }
+                foreach ($window in [WizardControl]::Visible([IntPtr]::Zero, 0)) {
+                    if (-not $ownedPids.Contains($window.Pid)) { continue }
+                    $children = [WizardControl]::Visible($window.Handle, $window.Pid)
+                    $button = $children | Where-Object { $_.Text -match '^Понятно, перезагружу позже$' -and $_.Enabled -and $_.Class -match 'Button|Link' } | Select-Object -First 1
+                    if ($button) {
+                        $dialog = $window
+                        $okButton = $button
+                        break
+                    }
+                }
+                if ($null -eq $okButton) { Start-Sleep -Milliseconds 150 }
+            }
+            if ($null -eq $dialog -or $null -eq $okButton) { throw 'Timed out waiting for reboot-required explanation dialog in /SILENT mode.' }
+            $evidenceDir = Join-Path $env:RUNNER_TEMP 'wizard-evidence'
+            [WizardControl]::Visible($dialog.Handle, $dialog.Pid) | Select-Object Class, Text, Enabled | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidenceDir '07-reboot-required.json') -Encoding utf8
+            $rect = New-Object WizardControl+Rect
+            if (-not [WizardControl]::GetWindowRect($dialog.Handle, [ref]$rect)) { throw 'Reboot dialog rectangle unavailable.' }
+            $image = [Drawing.Bitmap]::new($rect.Right - $rect.Left, $rect.Bottom - $rect.Top)
+            $graphics = [Drawing.Graphics]::FromImage($image)
+            try {
+                $dc = $graphics.GetHdc()
+                try { if (-not [WizardControl]::PrintWindow($dialog.Handle, $dc, 2)) { throw 'Reboot dialog screenshot failed.' } }
+                finally { $graphics.ReleaseHdc($dc) }
+                $image.Save((Join-Path $evidenceDir '07-reboot-required.png'), [Drawing.Imaging.ImageFormat]::Png)
+            } finally { $graphics.Dispose(); $image.Dispose() }
+            $okButton.Click()
+            if (-not $silentSetup.WaitForExit(30000) -or $silentSetup.ExitCode -ne 0) { throw "Reboot-required /SILENT setup failed after acknowledging dialog: $($silentSetup.ExitCode)" }
+        }
+        finally { $silentSetup.Dispose() }
+        Start-Sleep -Milliseconds 500
+        if (Test-Path $report) { throw 'Setup launched client despite pending file rename inside {app}.' }
+
+        # /VERYSILENT must still finish unattended without launching or hanging on a dialog.
+        Invoke-ProbeSetup $RestartProbeSetupPath @('/RESTARTCLIENT=1')
+        Start-Sleep -Milliseconds 500
+        if (Test-Path $report) { throw '/VERYSILENT setup launched client despite pending file rename inside {app}.' }
+    }
+    finally {
+        if ($appSaved) {
+            $smRestore = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager', $true)
+            try {
+                if ($appExisted) { $smRestore.SetValue('PendingFileRenameOperations', $appOriginal, $appKind) }
+                else { $smRestore.DeleteValue('PendingFileRenameOperations', $false) }
+            } finally { $smRestore.Close() }
+        }
+    }
+
     $uninstall = Start-Process -FilePath (Join-Path $probeDestination 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru
     try {
         if (-not $uninstall.WaitForExit(120000) -or $uninstall.ExitCode -ne 0) { throw 'Probe uninstall failed.' }
