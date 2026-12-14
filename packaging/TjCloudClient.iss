@@ -58,10 +58,10 @@ type
     X, Y: LongInt;
   end;
   TWinMsg = record
-    hwnd: HWND;
-    message: Cardinal;
-    wParam: WPARAM;
-    lParam: LPARAM;
+    hwnd: THandle;
+    message: DWORD;
+    wParam: DWORD;
+    lParam: LongInt;
     time: DWORD;
     pt: TWinPoint;
   end;
@@ -78,11 +78,11 @@ function SetEvent(Handle: THandle): BOOL;
   external 'SetEvent@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
-function PeekMessage(var Msg: TWinMsg; Wnd: HWND; MsgFilterMin, MsgFilterMax, RemoveMsg: Cardinal): BOOL;
+function PeekMessage(var Msg: TWinMsg; Wnd: THandle; MsgFilterMin, MsgFilterMax, RemoveMsg: DWORD): BOOL;
   external 'PeekMessageW@user32.dll stdcall';
 function TranslateMessage(const Msg: TWinMsg): BOOL;
   external 'TranslateMessage@user32.dll stdcall';
-function DispatchMessage(const Msg: TWinMsg): LRESULT;
+function DispatchMessage(const Msg: TWinMsg): LongInt;
   external 'DispatchMessageW@user32.dll stdcall';
 
 procedure PumpMessages;
