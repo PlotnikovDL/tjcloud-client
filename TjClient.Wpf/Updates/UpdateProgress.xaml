@@ -1,0 +1,75 @@
+<Window x:Class="TjClient.Wpf.UpdateProgress"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Обновление TJCloud Client" Width="468" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="14"
+        Background="White" Foreground="#162B49" UseLayoutRounding="True">
+  <StackPanel Background="White">
+    <StackPanel Margin="24,22,24,20">
+      <DockPanel>
+        <Image Width="40" Height="40" Margin="0,0,14,0"
+               Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}"/>
+        <StackPanel>
+          <TextBlock Text="TJCloud Client" Foreground="#56657B"/>
+          <TextBlock x:Name="HeadingText" Text="Обновление клиента" FontSize="22" FontWeight="SemiBold"/>
+        </StackPanel>
+      </DockPanel>
+      <Border Background="#F2F5FA" CornerRadius="5" Padding="14,10" Margin="0,16,0,14">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <StackPanel>
+            <TextBlock Text="Установлена" Foreground="#56657B"/>
+            <TextBlock x:Name="InstalledVersion" FontSize="18"/>
+          </StackPanel>
+          <StackPanel Grid.Column="1">
+            <TextBlock Text="Новая версия" Foreground="#38577C"/>
+            <TextBlock x:Name="AvailableVersion" FontSize="18" FontWeight="SemiBold"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <StackPanel Margin="0,0,0,14">
+        <DockPanel Margin="0,0,0,8">
+          <Border x:Name="DownloadBadge" Width="22" Height="22" CornerRadius="11" Background="#EDF1F7" Margin="0,0,10,0">
+            <TextBlock x:Name="DownloadGlyph" Text="1" FontSize="12" FontWeight="SemiBold" Foreground="#56657B"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock x:Name="DownloadLabel" Text="Скачивание обновления" VerticalAlignment="Center" Foreground="#56657B"/>
+        </DockPanel>
+        <DockPanel Margin="0,0,0,8">
+          <Border x:Name="InstallBadge" Width="22" Height="22" CornerRadius="11" Background="#EDF1F7" Margin="0,0,10,0">
+            <TextBlock x:Name="InstallGlyph" Text="2" FontSize="12" FontWeight="SemiBold" Foreground="#56657B"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock x:Name="InstallLabel" Text="Установка новой версии" VerticalAlignment="Center" Foreground="#56657B"/>
+        </DockPanel>
+        <DockPanel>
+          <Border x:Name="LaunchBadge" Width="22" Height="22" CornerRadius="11" Background="#EDF1F7" Margin="0,0,10,0">
+            <TextBlock x:Name="LaunchGlyph" Text="3" FontSize="12" FontWeight="SemiBold" Foreground="#56657B"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock x:Name="LaunchLabel" Text="Запуск клиента" VerticalAlignment="Center" Foreground="#56657B"/>
+        </DockPanel>
+      </StackPanel>
+      <StackPanel x:Name="ProgressPanel">
+        <ProgressBar x:Name="ProgressIndicator" Height="8" Minimum="0" Maximum="100"
+                     Foreground="#2459B5" Background="#E2E8F0" BorderThickness="0"/>
+        <TextBlock x:Name="StageDetailText" Margin="0,10,0,0" TextWrapping="Wrap" Foreground="#162B49"/>
+        <TextBlock x:Name="HintText" Margin="0,6,0,0" TextWrapping="Wrap" FontSize="12" Foreground="#56657B"/>
+      </StackPanel>
+      <Border x:Name="ResultBanner" Visibility="Collapsed" Background="#FDF3F0" BorderBrush="#E7C4BA"
+              BorderThickness="1" CornerRadius="5" Padding="12,10">
+        <StackPanel>
+          <TextBlock x:Name="ResultTitleText" FontWeight="SemiBold" Foreground="#973922" TextWrapping="Wrap"/>
+          <TextBlock x:Name="ResultDetailText" Margin="0,4,0,0" Foreground="#162B49" TextWrapping="Wrap"/>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+    <Border x:Name="FooterPanel" Visibility="Collapsed" BorderBrush="#D8E0EB" BorderThickness="0,1,0,0"
+            Background="#F6F8FB" Padding="24,12">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="CloseButton" Content="Закрыть" IsCancel="True" IsDefault="True" Padding="16,6"
+                Background="#2459B5" Foreground="White" BorderBrush="#2459B5" Click="CloseClick"/>
+      </StackPanel>
+    </Border>
+  </StackPanel>
+</Window>

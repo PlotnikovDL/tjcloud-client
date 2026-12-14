@@ -16,6 +16,10 @@ public partial class MainWindow : IUpdateLifetime
     private Task updatePreferenceWork = Task.CompletedTask;
     private bool updatesStarted;
     private bool updateRevokeNotSaved;
+    private UpdateProgress? updateProgress;
+    private bool updateProgressShown;
+    private UpdateStage? lastUpdateStage;
+    private string? lastUpdateDetail;
 
     private void ConfigureUpdates(Func<string, IUpdateLifetime, UpdateCoordinator>? factory, Func<Task<bool>>? prompt)
     {
@@ -32,7 +36,7 @@ public partial class MainWindow : IUpdateLifetime
         AutoUpdateBox.IsChecked = updates?.Consent == true;
         AutoUpdateBox.Click += (_, _) => updatePreferenceWork = ChangeUpdateConsentAsync();
         updateTimer.Tick += (_, _) => QueueUpdateCheck(false);
-        Closed += (_, _) => { updateTimer.Stop(); updatePreferenceWork = DisposeUpdatesAsync(); };
+        Closed += (_, _) => { updateTimer.Stop(); CloseUpdateProgress(); updatePreferenceWork = DisposeUpdatesAsync(); };
     }
     private void BeginUpdates()
     {
@@ -88,21 +92,35 @@ public partial class MainWindow : IUpdateLifetime
     {
         try
         {
+            updateProgressShown = false;
+            lastUpdateStage = null;
+            lastUpdateDetail = null;
             if (manual) SetUpdateStatus("Проверка обновлений...");
             var result = await updates!.CheckAsync();
             if (exiting) return;
+            var shown = updateProgressShown;
+            var stage = lastUpdateStage;
+            var detail = lastUpdateDetail;
             SetUpdateStatus(result switch
             {
                 UpdateOutcome.UpToDate when manual => "Установлена актуальная версия клиента.",
-                UpdateOutcome.Failed when manual => "Не удалось проверить обновление или его подпись. Установка не начата.",
+                UpdateOutcome.Failed when shown && !string.IsNullOrWhiteSpace(detail) => detail!,
+                UpdateOutcome.Failed when manual || shown => "Не удалось проверить обновление или его подпись. Установка не начата.",
+                UpdateOutcome.Postponed when stage == UpdateStage.Declined && !string.IsNullOrWhiteSpace(detail) => detail!,
+                UpdateOutcome.Postponed when stage == UpdateStage.Declined => "Запрос прав администратора отменён. Установка не выполнена.",
                 UpdateOutcome.Postponed => "Обновление отложено. Чтобы вернуться к нему, выберите «Ещё» и «Проверить обновления».",
+                UpdateOutcome.Deferred when stage == UpdateStage.RebootRequired && !string.IsNullOrWhiteSpace(detail) => detail!,
                 UpdateOutcome.Deferred => "Обновление отложено: клиент пока нельзя безопасно перезапустить.",
-                UpdateOutcome.Cancelled when manual => "Обновление отменено.",
+                UpdateOutcome.Cancelled when manual || shown => "Обновление отменено.",
                 UpdateOutcome.InstallerLaunched => "Запущен установщик обновления. Ожидается перезапуск.",
                 _ => ""
             });
         }
-        catch { if (manual) SetUpdateStatus("Не удалось проверить обновления. Установка не начата."); }
+        catch
+        {
+            if (manual || updateProgressShown)
+                SetUpdateStatus("Не удалось проверить обновления. Установка не начата.");
+        }
     }
     private void SetUpdateStatus(string message)
     {
@@ -115,6 +133,54 @@ public partial class MainWindow : IUpdateLifetime
     {
         try { if (updates != null) await updates.DisposeAsync(); }
         catch { /* Shutdown must not turn an updater cleanup error into a process crash. */ }
+    }
+    private void CloseUpdateProgress()
+    {
+        var dialog = updateProgress;
+        updateProgress = null;
+        dialog?.ForceClose();
+    }
+    private void ApplyUpdateProgress(UpdateProgressInfo progress)
+    {
+        if (exiting) return;
+        updateProgressShown = true;
+        lastUpdateStage = progress.Stage;
+        lastUpdateDetail = progress.Detail;
+        if (updateProgress == null)
+        {
+            var dialog = new UpdateProgress(progress.InstalledVersion, progress.AvailableVersion, () => exiting)
+            {
+                Icon = Icon,
+                ShowActivated = ShowActivated
+            };
+            if (IsVisible && WindowState != WindowState.Minimized)
+            {
+                dialog.Owner = this;
+                dialog.ShowInTaskbar = false;
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+            else
+            {
+                dialog.ShowInTaskbar = true;
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            }
+            dialog.Closed += (_, _) => { if (ReferenceEquals(updateProgress, dialog)) updateProgress = null; };
+            updateProgress = dialog;
+            dialog.Apply(progress);
+            dialog.Show();
+        }
+        else
+        {
+            updateProgress.Apply(progress);
+            if (!updateProgress.IsVisible) updateProgress.Show();
+        }
+        SetUpdateStatus(UpdateProgress.FormatSummary(progress));
+    }
+    void IUpdateLifetime.ReportProgress(UpdateProgressInfo progress)
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+        if (Dispatcher.CheckAccess()) ApplyUpdateProgress(progress);
+        else _ = Dispatcher.InvokeAsync(() => ApplyUpdateProgress(progress), DispatcherPriority.Normal);
     }
     Task<bool> IUpdateLifetime.ConfirmAsync(string installed, string available, CancellationToken token) =>
         Dispatcher.InvokeAsync(() =>
@@ -160,6 +226,7 @@ public partial class MainWindow : IUpdateLifetime
         exiting = true;
         timer.Stop();
         updateTimer.Stop();
+        CloseUpdateProgress();
         Close();
         Application.Current?.Shutdown();
     }).Task;

@@ -23,6 +23,11 @@ public partial class App : Application
             if (smoke) window.ShowActivated = false;
             MainWindow = window;
             window.Show();
+            if (!smoke)
+            {
+                if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                window.Activate();
+            }
         }
         catch (Exception)
         {
