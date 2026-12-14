@@ -7,6 +7,7 @@ static class RuntimeRegressionTests
 {
     public static void ShellFreeArguments() => ExerciseHandoff(null);
     public static void CancelElevation() => ExerciseHandoff("cancel-elevation");
+    public static void RebootRequiredBeforeReady() => ExerciseHandoff("reboot-required");
     public static void TerminalBeforeReady() => ExerciseHandoff("before-ready");
     public static void TerminalBeforeCommit() => ExerciseHandoff("before-commit");
 
@@ -37,6 +38,7 @@ static class RuntimeRegressionTests
             using var parent = Process.GetProcessById(int.Parse(pid));
             if (parent.StartTime.ToUniversalTime().ToFileTimeUtc().ToString() != start) return 2;
             if (File.Exists(Path.Combine(AppContext.BaseDirectory, "decline.txt"))) return 2;
+            if (File.Exists(Path.Combine(AppContext.BaseDirectory, "reboot.txt"))) return 8;
             ready.Set();
             if (File.Exists(Path.Combine(AppContext.BaseDirectory, "terminal.txt")))
             {
@@ -96,7 +98,10 @@ static class RuntimeRegressionTests
             var outcome = await coordinator.CheckAsync();
             Console.WriteLine($"TERMINAL {terminalBoundary} outcome={outcome} launches={lifetime.Launches} closeAttempts={lifetime.CloseAttempts} closed={lifetime.Closed} resumed={lifetime.Resumed}");
             Assert.True(ReferenceEquals(backend.AuthorizeHandoff?.Target, coordinator), "Production authorization must be connected");
-            Assert.Equal(terminalBoundary == "cancel-elevation" ? UpdateOutcome.Postponed : UpdateOutcome.Failed, outcome);
+            Assert.Equal(terminalBoundary == "cancel-elevation" ? UpdateOutcome.Postponed : terminalBoundary == "reboot-required" ? UpdateOutcome.Deferred : UpdateOutcome.Failed, outcome);
+            if (terminalBoundary == "reboot-required")
+                Assert.True(lifetime.LastProgress?.Stage == UpdateStage.RebootRequired && lifetime.LastProgress.Detail?.Contains("Автоматическая перезагрузка не выполняется") == true,
+                    "Код 8 установщика должен сообщать о требуемой перезагрузке Windows");
             Assert.Equal(1, lifetime.Launches);
             Assert.Equal(terminalBoundary == "before-commit" ? 1 : 0, lifetime.CloseAttempts);
             Assert.Equal(0, lifetime.Closed);
@@ -173,14 +178,17 @@ static class RuntimeRegressionTests
     private sealed class TerminalLifetime(string helper, string download, string boundary) : IUpdateLifetime, IDisposable
     {
         public int Closed, Resumed, CloseAttempts, Launches;
+        public UpdateProgressInfo? LastProgress;
         private Process? child;
         private bool terminalConfirmed;
+        public void ReportProgress(UpdateProgressInfo progress) => LastProgress = progress;
         public Task<bool> ConfirmAsync(string installed, string available, CancellationToken token) => Task.FromResult(true);
         public Task<bool> PrepareAsync(CancellationToken token)
         {
             foreach (var file in Directory.GetFiles(helper).Where(x => x.EndsWith(".dll") || x.EndsWith(".runtimeconfig.json") || x.EndsWith(".deps.json")))
                 File.Copy(file, Path.Combine(download, Path.GetFileName(file)));
-            File.WriteAllText(Path.Combine(download, boundary == "cancel-elevation" ? "decline.txt" : "terminal.txt"), "synthetic rejection");
+            var marker = boundary == "cancel-elevation" ? "decline.txt" : boundary == "reboot-required" ? "reboot.txt" : "terminal.txt";
+            File.WriteAllText(Path.Combine(download, marker), "synthetic rejection");
             return Task.FromResult(true);
         }
         private async Task WaitForFile(string name)
@@ -194,7 +202,7 @@ static class RuntimeRegressionTests
             launch();
             Launches++;
             await WaitForFile("child.txt");
-            if (boundary == "cancel-elevation") return;
+            if (boundary is "cancel-elevation" or "reboot-required") return;
             child = Process.GetProcessById(int.Parse(File.ReadAllText(Path.Combine(download, "child.txt"))));
             _ = child.Handle;
             if (boundary == "before-ready") await Reject();
@@ -225,7 +233,7 @@ static class RuntimeRegressionTests
         }
         public Task ResumeAsync()
         {
-            if (boundary == "cancel-elevation") { Resumed++; return Task.CompletedTask; }
+            if (boundary is "cancel-elevation" or "reboot-required") { Resumed++; return Task.CompletedTask; }
             Assert.True(terminalConfirmed, "Resume requires confirmed Ready and terminal Stopped");
             Resumed++;
             return Task.CompletedTask;

@@ -305,6 +305,7 @@ public partial class MainWindow
         cancellation?.Cancel();
         exiting = true;
         timer.Stop();
+        CloseUpdateProgress();
         tray.Dispose();
         Close();
     }

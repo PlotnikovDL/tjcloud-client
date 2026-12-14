@@ -138,5 +138,6 @@ jobs:
             ${{ runner.temp }}/updater-e2e/*.log
             ${{ runner.temp }}/updater-e2e/*/*.json
             ${{ runner.temp }}/updater-e2e/*/*.log
+            ${{ runner.temp }}/updater-e2e/*/*.png
           if-no-files-found: warn
           retention-days: 14
