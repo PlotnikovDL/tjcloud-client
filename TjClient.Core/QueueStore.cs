@@ -14,11 +14,17 @@ public sealed record QueueItem(LocalFile File, string Hash = "", string? UploadI
     [System.Text.Json.Serialization.JsonIgnore]
     public long? DisplayNumber => PassNumber ?? JobId;
     public string? FolderIdentity { get; init; }
+    public IReadOnlyList<LocalFile>? ArchiveFiles { get; init; }
+    public long UncompressedBytes { get; init; }
+    public string? ArchivePath { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsArchive => ArchiveFiles is { Count: > 0 } && !string.IsNullOrEmpty(ArchivePath);
     [System.Text.Json.Serialization.JsonIgnore]
     public string UploadPath
     {
         get
         {
+            if (IsArchive) return ArchivePath!;
             if (RangeStart is not long start) return File.RelativePath;
             var name = File.RelativePath.ToUpperInvariant();
             var hash = SHA256.HashData(Encoding.UTF8.GetBytes(FolderIdentity == null ? name : FolderIdentity + "\n" + name));
@@ -29,11 +35,15 @@ public sealed record QueueItem(LocalFile File, string Hash = "", string? UploadI
 }
 public sealed class QueueFullException() : IOException("Очередь заполнена. Предел - 10000 передач.");
 
+internal sealed record ArchiveOptions(long TargetUncompressedBytes, long MaxUncompressedBytes, int MaxFiles, TimeSpan ClosedGrace);
+
 public sealed class QueueStore : IDisposable
 {
     private const int PageBytes = 64 * 1024;
+    private readonly object gate = new();
     private readonly SqliteConnection db;
     private readonly int quota;
+    internal string TempDirectory { get; }
     // До Cut лежит история, пропущенная при старте. После Position начинаются новые события.
     private sealed record Cursor(long Created, long Position, long Cut, long History, bool Backfill, bool Aligned);
 
@@ -41,7 +51,10 @@ public sealed class QueueStore : IDisposable
     {
         if (quota is < 1 or > 10000) throw new ArgumentOutOfRangeException(nameof(quota));
         this.quota = quota;
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var fullPath = Path.GetFullPath(path);
+        var dir = Path.GetDirectoryName(fullPath)!;
+        Directory.CreateDirectory(dir);
+        TempDirectory = Path.Combine(dir, "tmp");
         db = new(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         db.Open();
         Execute("""
@@ -56,7 +69,7 @@ public sealed class QueueStore : IDisposable
         if (Initialized && Setting("journal_cursors") == null)
         {
             using var transaction = db.BeginTransaction();
-            foreach (var item in All())
+            foreach (var item in AllLocked())
             {
                 bool skipped = item.State == QueueState.Baseline;
                 PutCursor(item.File.RelativePath, new(item.File.CreatedTicks, item.File.Size, skipped ? item.File.Size : 0, 0, false, !skipped));
@@ -70,15 +83,19 @@ public sealed class QueueStore : IDisposable
     public void Bind(string root, string endpoint, long sourceId)
     {
         var identity = new ClientProfile { Folder = root, Endpoint = endpoint, SourceId = sourceId }.QueueKey;
-        using var transaction = db.BeginTransaction();
-        var stored = Setting("identity");
-        if (stored != null && stored != identity) throw new InvalidOperationException("Очередь относится к другой папке или получателю. Нужна отдельная подтверждённая очередь.");
-        Set("identity", identity);
-        transaction.Commit();
+        lock (gate)
+        {
+            using var transaction = db.BeginTransaction();
+            var stored = Setting("identity");
+            if (stored != null && stored != identity) throw new InvalidOperationException("Очередь относится к другой папке или получателю. Нужна отдельная подтверждённая очередь.");
+            Set("identity", identity);
+            transaction.Commit();
+        }
     }
-    public bool Initialized => Setting("initialized") != null;
+    public bool Initialized { get { lock (gate) return Setting("initialized") != null; } }
 
-    public IReadOnlyList<QueueItem> All()
+    public IReadOnlyList<QueueItem> All() { lock (gate) return AllLocked(); }
+    private IReadOnlyList<QueueItem> AllLocked()
     {
         using var cmd = db.CreateCommand();
         cmd.CommandText = "SELECT metadata FROM files ORDER BY path";
@@ -97,27 +114,32 @@ public sealed class QueueStore : IDisposable
     }
     public void BeginObservation(string root, InitialMode mode, DateTimeOffset? since)
     {
-        if (!Initialized) ConfirmObservation(root, mode, since);
+        lock (gate) { if (Setting("initialized") == null) InitializeObservationLocked(root, mode, since, CancellationToken.None, null); }
     }
     public IReadOnlyList<LocalFile>? PrepareObservation(string root, InitialMode mode, DateTimeOffset? since, CancellationToken ct, Action<int> progress)
     {
-        long threshold = Threshold(mode, since);
-        if (Initialized && DiscoverySince == threshold && (threshold != 0
-            || (Setting("initial_mode") ?? nameof(InitialMode.NewFiles)) == mode.ToString())) return null;
-        return InitializeObservation(root, mode, since, ct, progress);
+        lock (gate)
+        {
+            long threshold = Threshold(mode, since);
+            if (Setting("initialized") != null && DiscoverySince == threshold && (threshold != 0
+                || (Setting("initial_mode") ?? nameof(InitialMode.NewFiles)) == mode.ToString())) return null;
+            return InitializeObservationLocked(root, mode, since, ct, progress);
+        }
     }
 
-    public void ConfirmObservation(string root, InitialMode mode, DateTimeOffset? since) =>
-        InitializeObservation(root, mode, since, CancellationToken.None, null);
+    public void ConfirmObservation(string root, InitialMode mode, DateTimeOffset? since)
+    {
+        lock (gate) InitializeObservationLocked(root, mode, since, CancellationToken.None, null);
+    }
 
-    private IReadOnlyList<LocalFile> InitializeObservation(string root, InitialMode mode, DateTimeOffset? since,
+    private IReadOnlyList<LocalFile> InitializeObservationLocked(string root, InitialMode mode, DateTimeOffset? since,
         CancellationToken ct, Action<int>? progress)
     {
         long threshold = Threshold(mode, since);
         // Для уже открытых файлов сохраняем границу наблюдения, даже если в файле пока только метка.
         var files = LogScanner.Enumerate(root, ct, progress).ToList();
         using var transaction = db.BeginTransaction();
-        bool continueNew = Initialized && mode == InitialMode.NewFiles && DiscoverySince == 0;
+        bool continueNew = Setting("initialized") != null && mode == InitialMode.NewFiles && DiscoverySince == 0;
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
@@ -137,18 +159,21 @@ public sealed class QueueStore : IDisposable
     }
     public IReadOnlyList<QueueItem> PreviewPeriod(IReadOnlyList<LocalFile> files, InitialMode mode, DateTimeOffset? since)
     {
-        long threshold = Threshold(mode, since);
-        var preview = All().ToList();
-        bool continueNew = Initialized && mode == InitialMode.NewFiles && DiscoverySince == 0;
-        foreach (var file in files)
+        lock (gate)
         {
-            var cursor = GetCursor(file.RelativePath);
-            bool selected = mode == InitialMode.ModifiedSince && file.ModifiedTicks >= threshold;
-            if (cursor == null || cursor.History < cursor.Cut || file.Size > cursor.Position)
-                preview.Add(new(file, State: selected || (cursor == null ? continueNew : cursor.Backfill || file.Size > cursor.Position)
-                    ? QueueState.Pending : QueueState.Baseline));
+            long threshold = Threshold(mode, since);
+            var preview = AllLocked().ToList();
+            bool continueNew = Setting("initialized") != null && mode == InitialMode.NewFiles && DiscoverySince == 0;
+            foreach (var file in files)
+            {
+                var cursor = GetCursor(file.RelativePath);
+                bool selected = mode == InitialMode.ModifiedSince && file.ModifiedTicks >= threshold;
+                if (cursor == null || cursor.History < cursor.Cut || file.Size > cursor.Position)
+                    preview.Add(new(file, State: selected || (cursor == null ? continueNew : cursor.Backfill || file.Size > cursor.Position)
+                        ? QueueState.Pending : QueueState.Baseline));
+            }
+            return preview;
         }
-        return preview;
     }
     private static long Threshold(InitialMode mode, DateTimeOffset? since) => mode == InitialMode.NewFiles ? 0 :
         since?.UtcTicks ?? throw new ArgumentException("Выберите дату начала.");
@@ -160,73 +185,268 @@ public sealed class QueueStore : IDisposable
         return new(file.CreatedTicks, selected ? 0 : file.Size, selected ? 0 : file.Size, 0, false, selected || file.Size == 0);
     }
 
-    internal long BatchLimit => long.TryParse(Setting("batch_limit"), out long bytes) ? bytes : 1;
+    internal long BatchLimit { get { lock (gate) return long.TryParse(Setting("batch_limit"), out long bytes) ? bytes : 1; } }
     internal void RememberBatchLimit(long bytes)
     {
-        if (bytes != BatchLimit) Set("batch_limit", bytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        lock (gate)
+        {
+            long current = long.TryParse(Setting("batch_limit"), out long existing) ? existing : 1;
+            if (bytes != current) Set("batch_limit", bytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
     }
 
-    internal bool Capture(string root, long targetBytes, Guid passId, CancellationToken ct, IReadOnlyList<LocalFile>? snapshot = null, Action<int>? progress = null)
+    internal bool Capture(string root, long targetBytes, Guid passId, CancellationToken ct, IReadOnlyList<LocalFile>? snapshot = null,
+        Action<int>? progress = null, ArchiveOptions? archives = null)
     {
-        if (!Initialized) throw new InvalidOperationException("Нужно подтвердить начальный режим.");
-        long threshold = DiscoverySince;
-        int available = quota - Count();
-        if (available <= 0) return false;
-        foreach (var file in snapshot ?? LogScanner.Enumerate(root, ct, progress))
+        lock (gate)
+        {
+            if (Setting("initialized") == null) throw new InvalidOperationException("Нужно подтвердить начальный режим.");
+            long threshold = DiscoverySince;
+            int available = quota - Count();
+            if (available <= 0) return false;
+            var nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+            var closedCandidates = archives != null ? new List<(LocalFile File, Cursor NextCursor)>() : null;
+            var unregisteredArchiveIndex = BuildUnregisteredArchiveIndexLocked();
+            bool hasRoom = true;
+            foreach (var file in snapshot ?? LogScanner.Enumerate(root, ct, progress))
+            {
+                ct.ThrowIfCancellationRequested();
+                var cursor = GetCursor(file.RelativePath);
+                if (cursor == null)
+                {
+                    cursor = InitialCursor(root, file, file.ModifiedTicks >= threshold);
+                    PutCursor(file.RelativePath, cursor);
+                }
+                if (cursor.Created != file.CreatedTicks || cursor.Position > file.Size) throw new FileChangedException();
+                bool history = cursor.Backfill && cursor.History < cursor.Cut;
+                if (!history && cursor.Position == file.Size) continue;
+                // Если файл попал в ещё не зарегистрированный архив, но успел вырасти до упаковки -
+                // отцепляем его от архива сразу, чтобы не нарезать хвост отдельно от начала.
+                if (unregisteredArchiveIndex.TryGetValue(file.RelativePath, out var pendingArchivePath))
+                {
+                    var currentArchive = FindLocked(pendingArchivePath);
+                    if (currentArchive is { IsArchive: true, UploadId: null })
+                    {
+                        var member = currentArchive.ArchiveFiles!.FirstOrDefault(
+                            f => string.Equals(f.RelativePath, file.RelativePath, StringComparison.OrdinalIgnoreCase));
+                        if (member != null)
+                        {
+                            var replacement = DetachArchiveFileLocked(currentArchive, member, fileExistsOnDisk: true);
+                            unregisteredArchiveIndex.Remove(file.RelativePath);
+                            if (replacement != null)
+                            {
+                                foreach (var kept in replacement.ArchiveFiles!)
+                                    unregisteredArchiveIndex[kept.RelativePath] = replacement.UploadPath;
+                            }
+                            cursor = GetCursor(file.RelativePath)!;
+                            history = cursor.Backfill && cursor.History < cursor.Cut;
+                            available = quota - Count();
+                        }
+                    }
+                }
+                bool wholeHistory = history && cursor.History == 0 && cursor.Cut == file.Size;
+                bool wholeFresh = !history && cursor.Position == 0 && cursor.Aligned;
+                if (closedCandidates != null
+                    && (wholeHistory || wholeFresh)
+                    && file.Size > 0
+                    && file.Size <= archives!.MaxUncompressedBytes
+                    && nowTicks - file.ModifiedTicks >= archives.ClosedGrace.Ticks)
+                {
+                    if (file.Size == 3 && LogScanner.IsMarkerOnly(root, file))
+                    {
+                        PutCursor(file.RelativePath, cursor with { History = cursor.Cut, Backfill = false, Aligned = true, Position = Math.Max(3, cursor.Position) });
+                        continue;
+                    }
+                    closedCandidates.Add((file, cursor with { Position = file.Size, History = file.Size, Backfill = false, Aligned = true }));
+                    continue;
+                }
+                if (available <= 0) { hasRoom = false; break; }
+                using var log = new LockedLog(root, file, growing: true);
+                bool markerAtBoundary = cursor.Cut is > 0 and <= 3 && cursor.History < cursor.Cut && file.Size >= 3;
+                if ((markerAtBoundary || (cursor.Position == 0 && file.Size == 3)) && log.StartsWithUtf8Marker())
+                {
+                    cursor = cursor with { History = cursor.Cut, Backfill = false, Aligned = true, Position = Math.Max(3, cursor.Position) };
+                    PutCursor(file.RelativePath, cursor);
+                    history = false;
+                }
+                if (history)
+                {
+                    long start = cursor.History;
+                    foreach (long end in BatchEnds(log.Stream, start, file.Size, cursor.Cut, targetBytes, ct))
+                    {
+                        bool finished = end >= cursor.Cut;
+                        cursor = cursor with { History = end, Backfill = !finished,
+                            Aligned = finished || cursor.Aligned, Position = Math.Max(cursor.Position, end) };
+                        Stage(file, log, start, end, cursor, passId, ct);
+                        start = end;
+                        if (--available == 0) { hasRoom = false; break; }
+                    }
+                    if (!hasRoom) break;
+                    if (cursor.Backfill) continue;
+                }
+                if (cursor.Position == file.Size) continue;
+                if (!cursor.Aligned)
+                {
+                    // Если наблюдение началось посреди записи, пропускаем её до первого полного разделителя.
+                    long end = JournalRecords.Ends(log.Stream, 0, file.Size, ct).FirstOrDefault(x => x >= cursor.Cut);
+                    if (end == 0) continue;
+                    cursor = cursor with { Aligned = true, Position = end };
+                    PutCursor(file.RelativePath, cursor);
+                }
+                long position = cursor.Position;
+                foreach (long end in BatchEnds(log.Stream, position, file.Size, file.Size, targetBytes, ct))
+                {
+                    cursor = cursor with { Position = end };
+                    Stage(file, log, position, end, cursor, passId, ct);
+                    position = end;
+                    if (--available == 0) { hasRoom = false; break; }
+                }
+                if (!hasRoom) break;
+            }
+            if (closedCandidates is { Count: > 0 })
+            {
+                if (!StageArchiveBatches(closedCandidates, archives!, passId, ref available, ct))
+                    hasRoom = false;
+            }
+            return hasRoom;
+        }
+    }
+
+    private bool StageArchiveBatches(List<(LocalFile File, Cursor NextCursor)> candidates, ArchiveOptions options,
+        Guid passId, ref int available, CancellationToken ct)
+    {
+        var ordered = candidates
+            .OrderBy(x => x.File.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.File.RelativePath, StringComparer.Ordinal)
+            .ToList();
+        var identity = Setting("identity");
+        int index = 0;
+        while (index < ordered.Count)
         {
             ct.ThrowIfCancellationRequested();
-            var cursor = GetCursor(file.RelativePath);
-            if (cursor == null)
-            {
-                cursor = InitialCursor(root, file, file.ModifiedTicks >= threshold);
-                PutCursor(file.RelativePath, cursor);
-            }
-            if (cursor.Created != file.CreatedTicks || cursor.Position > file.Size) throw new FileChangedException();
-            bool history = cursor.Backfill && cursor.History < cursor.Cut;
-            if (!history && cursor.Position == file.Size) continue;
             if (available <= 0) return false;
-            using var log = new LockedLog(root, file, growing: true);
-            bool markerAtBoundary = cursor.Cut is > 0 and <= 3 && cursor.History < cursor.Cut && file.Size >= 3;
-            if ((markerAtBoundary || (cursor.Position == 0 && file.Size == 3)) && log.StartsWithUtf8Marker())
+            var batch = new List<(LocalFile File, Cursor NextCursor)>();
+            long batchBytes = 0;
+            while (index < ordered.Count && batch.Count < options.MaxFiles)
             {
-                cursor = cursor with { History = cursor.Cut, Backfill = false, Aligned = true, Position = Math.Max(3, cursor.Position) };
-                PutCursor(file.RelativePath, cursor);
-                history = false;
+                var next = ordered[index];
+                if (batch.Count > 0 && batchBytes + next.File.Size > options.TargetUncompressedBytes) break;
+                batch.Add(next);
+                batchBytes += next.File.Size;
+                index++;
             }
-            if (history)
+            var files = batch.Select(x => x.File).ToList();
+            var archivePath = ComputeArchivePath(identity, files);
+            var item = new QueueItem(
+                new LocalFile(archivePath, 0, files.Max(f => f.ModifiedTicks), files.Min(f => f.CreatedTicks)),
+                State: QueueState.Pending)
             {
-                long start = cursor.History;
-                foreach (long end in BatchEnds(log.Stream, start, file.Size, cursor.Cut, targetBytes, ct))
-                {
-                    bool finished = end >= cursor.Cut;
-                    cursor = cursor with { History = end, Backfill = !finished,
-                        Aligned = finished || cursor.Aligned, Position = Math.Max(cursor.Position, end) };
-                    Stage(file, log, start, end, cursor, passId, ct);
-                    start = end;
-                    if (--available == 0) return false;
-                }
-                if (cursor.Backfill) continue;
-            }
-            if (cursor.Position == file.Size) continue;
-            if (!cursor.Aligned)
-            {
-                // Если наблюдение началось посреди записи, пропускаем её до первого полного разделителя.
-                long end = JournalRecords.Ends(log.Stream, 0, file.Size, ct).FirstOrDefault(x => x >= cursor.Cut);
-                if (end == 0) continue;
-                cursor = cursor with { Aligned = true, Position = end };
-                PutCursor(file.RelativePath, cursor);
-            }
-            long position = cursor.Position;
-            foreach (long end in BatchEnds(log.Stream, position, file.Size, file.Size, targetBytes, ct))
-            {
-                cursor = cursor with { Position = end };
-                Stage(file, log, position, end, cursor, passId, ct);
-                position = end;
-                if (--available == 0) return false;
-            }
+                FolderIdentity = identity,
+                PassId = passId,
+                ArchivePath = archivePath,
+                ArchiveFiles = files,
+                UncompressedBytes = batchBytes
+            };
+            using var tx = db.BeginTransaction();
+            SaveLocked(item);
+            foreach (var entry in batch) PutCursor(entry.File.RelativePath, entry.NextCursor);
+            tx.Commit();
+            available--;
         }
         return true;
     }
+
+    private Dictionary<string, string> BuildUnregisteredArchiveIndexLocked()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in AllLocked())
+        {
+            if (item.IsArchive && item.UploadId == null)
+            {
+                foreach (var f in item.ArchiveFiles!)
+                    map[f.RelativePath] = item.UploadPath;
+            }
+        }
+        return map;
+    }
+
+    internal QueueItem? DetachArchiveFile(QueueItem item, LocalFile changed, bool fileExistsOnDisk)
+    {
+        if (!item.IsArchive) throw new InvalidOperationException("Ожидался элемент архива.");
+        lock (gate) return DetachArchiveFileLocked(item, changed, fileExistsOnDisk);
+    }
+
+    private QueueItem? DetachArchiveFileLocked(QueueItem item, LocalFile changed, bool fileExistsOnDisk)
+    {
+        using var tx = db.BeginTransaction();
+        Remove(item);
+        if (fileExistsOnDisk)
+        {
+            var existing = GetCursor(changed.RelativePath);
+            if (existing != null)
+                PutCursor(changed.RelativePath, new Cursor(existing.Created, 0, 0, 0, false, true));
+        }
+        else
+        {
+            using var del = db.CreateCommand();
+            del.CommandText = "DELETE FROM cursors WHERE path=$p";
+            del.Parameters.AddWithValue("$p", changed.RelativePath);
+            del.ExecuteNonQuery();
+        }
+        var remaining = item.ArchiveFiles!
+            .Where(f => !string.Equals(f.RelativePath, changed.RelativePath, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        QueueItem? replacement = null;
+        if (remaining.Count > 0)
+        {
+            var identity = item.FolderIdentity ?? Setting("identity");
+            var archivePath = ComputeArchivePath(identity, remaining);
+            replacement = new QueueItem(
+                new LocalFile(archivePath, 0, remaining.Max(f => f.ModifiedTicks), remaining.Min(f => f.CreatedTicks)),
+                State: QueueState.Pending)
+            {
+                FolderIdentity = identity,
+                PassId = item.PassId,
+                ArchivePath = archivePath,
+                ArchiveFiles = remaining,
+                UncompressedBytes = remaining.Sum(f => f.Size)
+            };
+            SaveLocked(replacement);
+        }
+        tx.Commit();
+        return replacement;
+    }
+
+    internal void CompactIfEmpty()
+    {
+        lock (gate)
+        {
+            if (Count() != 0) return;
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "PRAGMA freelist_count";
+            var freePages = Convert.ToInt64(cmd.ExecuteScalar());
+            if (freePages <= 64) return;
+            Execute("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+    }
+
+    internal static string ComputeArchivePath(string? folderIdentity, IReadOnlyList<LocalFile> files)
+    {
+        var sb = new StringBuilder();
+        if (folderIdentity != null) sb.Append(folderIdentity).Append('\n');
+        foreach (var file in files
+            .OrderBy(f => f.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(f => f.RelativePath, StringComparer.Ordinal))
+        {
+            sb.Append(file.RelativePath.ToUpperInvariant()).Append('|')
+              .Append(file.Size).Append('|')
+              .Append(file.ModifiedTicks).Append('|')
+              .Append(file.CreatedTicks).Append('\n');
+        }
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+        return $"tjarchives/{Convert.ToHexStringLower(hash)}.tar.gz";
+    }
+
     private static IEnumerable<long> BatchEnds(FileStream stream, long start, long size, long stopAfter, long target, CancellationToken ct)
     {
         long previous = start;
@@ -277,45 +497,77 @@ public sealed class QueueStore : IDisposable
             offset += count;
         }
         log.Verify();
-        Save(item with { Hash = Convert.ToHexStringLower(hash.GetHashAndReset()) });
+        SaveLocked(item with { Hash = Convert.ToHexStringLower(hash.GetHashAndReset()) });
         PutCursor(source.RelativePath, cursor);
         tx.Commit();
     }
 
     internal byte[] ReadPayload(string path, long offset, int count)
     {
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT page,data FROM payload WHERE path=$p AND page BETWEEN $first AND $last ORDER BY page";
-        cmd.Parameters.AddWithValue("$p", path);
-        cmd.Parameters.AddWithValue("$first", offset / PageBytes);
-        cmd.Parameters.AddWithValue("$last", (offset + count - 1) / PageBytes);
-        using var rows = cmd.ExecuteReader();
-        var bytes = new byte[count];
-        int copied = 0;
-        while (copied < count && rows.Read())
+        lock (gate)
         {
-            long position = offset + copied;
-            if (rows.GetInt64(0) != position / PageBytes) break;
-            int skip = (int)(position % PageBytes);
-            copied += (int)rows.GetBytes(1, skip, bytes, copied, Math.Min(count - copied, PageBytes - skip));
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT page,data FROM payload WHERE path=$p AND page BETWEEN $first AND $last ORDER BY page";
+            cmd.Parameters.AddWithValue("$p", path);
+            cmd.Parameters.AddWithValue("$first", offset / PageBytes);
+            cmd.Parameters.AddWithValue("$last", (offset + count - 1) / PageBytes);
+            using var rows = cmd.ExecuteReader();
+            var bytes = new byte[count];
+            int copied = 0;
+            while (copied < count && rows.Read())
+            {
+                long position = offset + copied;
+                if (rows.GetInt64(0) != position / PageBytes) break;
+                int skip = (int)(position % PageBytes);
+                copied += (int)rows.GetBytes(1, skip, bytes, copied, Math.Min(count - copied, PageBytes - skip));
+            }
+            if (copied != count) throw new InvalidDataException("В локальной очереди отсутствуют байты порции.");
+            return bytes;
         }
-        if (copied != count) throw new InvalidDataException("В локальной очереди отсутствуют байты порции.");
-        return bytes;
+    }
+    public QueueItem? Find(string uploadPath) { lock (gate) return FindLocked(uploadPath); }
+    private QueueItem? FindLocked(string uploadPath)
+    {
+        var json = Lookup("SELECT metadata FROM files WHERE path=$p", uploadPath);
+        if (json == null) return null;
+        var item = JsonSerializer.Deserialize<QueueItem>(json)!;
+        if (item.JobId != null && (item.State == QueueState.Expired
+            || (item.State == QueueState.Delivered && item.UploadId == null)))
+            item = item with { State = QueueState.ImportStatusUnavailable, Offset = item.File.Size,
+                Error = "Файл принят. Проверьте результат импорта на сайте." };
+        return item;
     }
     public void Save(QueueItem item)
     {
+        lock (gate)
+        {
+            if (item.State == QueueState.Imported)
+            {
+                using var tx = db.BeginTransaction();
+                Remove(item);
+                tx.Commit();
+                return;
+            }
+            SaveLocked(item);
+        }
+    }
+    private void SaveLocked(QueueItem item)
+    {
         if (item.State == QueueState.Imported)
         {
-            Discard(item);
+            Remove(item);
             return;
         }
         Upsert("INSERT INTO files(path,metadata) VALUES($p,$v) ON CONFLICT(path) DO UPDATE SET metadata=excluded.metadata", item.UploadPath, JsonSerializer.Serialize(item));
     }
     internal void Discard(QueueItem item)
     {
-        using var tx = db.BeginTransaction();
-        Remove(item);
-        tx.Commit();
+        lock (gate)
+        {
+            using var tx = db.BeginTransaction();
+            Remove(item);
+            tx.Commit();
+        }
     }
     private void Remove(QueueItem item)
     {
@@ -347,5 +599,5 @@ public sealed class QueueStore : IDisposable
         cmd.ExecuteNonQuery();
     }
     private void Execute(string sql) { using var cmd = db.CreateCommand(); cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
-    public void Dispose() => db.Dispose();
+    public void Dispose() { lock (gate) db.Dispose(); }
 }

@@ -400,7 +400,7 @@ public partial class MainWindow : Window
                 if (MessageBox.Show(this, question, "Явный повтор", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
                 if (updateQuiescing || exiting) return;
                 var registerAgain = !accepted && item.State == QueueState.Expired;
-                if (item.RangeStart == null && !accepted && (item.UploadId == null || registerAgain))
+                if (!item.IsArchive && item.RangeStart == null && !accepted && (item.UploadId == null || registerAgain))
                 {
                     SetBusy(true);
                     cancellation = new CancellationTokenSource();
@@ -531,6 +531,9 @@ public sealed record QueueRow(string Path, string State, long Offset, long Size,
     public QueueState Code { get; init; }
     public bool ShowRoot { get; init; }
     public bool HasError { get; init; }
+    public int ArchiveFileCount { get; init; }
+    public long UncompressedBytes { get; init; }
+    public string? ArchiveSummary { get; init; }
     public int? FolderCount { get; init; }
     public bool IsFolder => FolderCount.HasValue;
     public bool Expanded { get; init; }
@@ -538,8 +541,8 @@ public sealed record QueueRow(string Path, string State, long Offset, long Size,
     public Thickness Indent => new(8 + 17 * Depth, 0, 8, 0);
     public string Marker => IsFolder ? (Expanded ? "▾" : "▸") : "";
     public string Name => Path.Length == 0 ? Root ?? "" : System.IO.Path.GetFileName(Path);
-    public string CountLabel => IsFolder ? $"файлов: {FolderCount:N0}" : RangeStart is long start ? $"[{start}, {start + Size})" : "";
-    public string FullPath => System.IO.Path.Combine(Root ?? "", Path.Replace('/', '\\'));
+    public string CountLabel => IsFolder ? $"файлов: {FolderCount:N0}" : ArchiveFileCount > 0 ? $"файлов: {ArchiveFileCount:N0}" : RangeStart is long start ? $"[{start}, {start + Size})" : "";
+    public string FullPath => ArchiveFileCount > 0 ? $"{Root ?? ""} - архив из {ArchiveFileCount:N0} файлов ({UncompressedBytes:N0} Б без сжатия)" : System.IO.Path.Combine(Root ?? "", Path.Replace('/', '\\'));
     public string Progress
     {
         get
@@ -555,5 +558,10 @@ public sealed record QueueRow(string Path, string State, long Offset, long Size,
             return $"{Format(Offset)} / {Format(Size)} {unit}";
         }
     }
-    public string Details => FullPath + (RangeStart is long start ? $"\nДиапазон байт: [{start}, {start + Size})" : "") + $"\nПередано: {Offset:N0} / {Size:N0} Б" + (Job.Length == 0 ? "" : "\nЗадание: " + Job) + (Error.Length == 0 ? "" : "\n" + Error);
+    public string Details => FullPath
+        + (RangeStart is long start ? $"\nДиапазон байт: [{start}, {start + Size})" : "")
+        + $"\nПередано: {Offset:N0} / {Size:N0} Б"
+        + (string.IsNullOrEmpty(ArchiveSummary) ? "" : "\nФайлы:\n" + ArchiveSummary)
+        + (Job.Length == 0 ? "" : "\nЗадание: " + Job)
+        + (Error.Length == 0 ? "" : "\n" + Error);
 }
