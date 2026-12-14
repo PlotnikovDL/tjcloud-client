@@ -53,6 +53,19 @@ Name: "{group}\{#ProductName}"; Filename: "{app}\TjCloudClient.exe"
 Filename: "{app}\TjCloudClient.exe"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: ShouldRestartClient; StatusMsg: "Запуск TJ Cloud Client..."
 
 [Code]
+type
+  TWinPoint = record
+    X, Y: LongInt;
+  end;
+  TWinMsg = record
+    hwnd: HWND;
+    message: Cardinal;
+    wParam: WPARAM;
+    lParam: LPARAM;
+    time: DWORD;
+    pt: TWinPoint;
+  end;
+
 function OpenProcess(DesiredAccess: DWORD; InheritHandle: BOOL; ProcessId: DWORD): THandle;
   external 'OpenProcess@kernel32.dll stdcall';
 function GetProcessTimes(Process: THandle; var Creation, ExitTime, Kernel, User: TFileTime): BOOL;
@@ -65,6 +78,24 @@ function SetEvent(Handle: THandle): BOOL;
   external 'SetEvent@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
+function PeekMessage(var Msg: TWinMsg; Wnd: HWND; MsgFilterMin, MsgFilterMax, RemoveMsg: Cardinal): BOOL;
+  external 'PeekMessageW@user32.dll stdcall';
+function TranslateMessage(const Msg: TWinMsg): BOOL;
+  external 'TranslateMessage@user32.dll stdcall';
+function DispatchMessage(const Msg: TWinMsg): LRESULT;
+  external 'DispatchMessageW@user32.dll stdcall';
+
+procedure PumpMessages;
+var
+  Msg: TWinMsg;
+begin
+  while PeekMessage(Msg, 0, 0, 0, $0001) do
+  begin
+    if Msg.message = $0012 then Exit;
+    TranslateMessage(Msg);
+    DispatchMessage(Msg);
+  end;
+end;
 
 var
   ParentProcess, ParentReady, ParentAbort, ParentStopped: THandle;
@@ -242,6 +273,7 @@ begin
       WizardForm.PreparingLabel.Caption := 'Завершение предыдущей версии TJ Cloud Client...';
       WizardForm.StatusLabel.Caption := 'Завершение предыдущей версии TJ Cloud Client...';
       WizardForm.Refresh;
+      PumpMessages;
     end;
     if not SetEvent(ParentReady) then Exit;
     Waited := 0;
@@ -249,6 +281,7 @@ begin
     begin
       if WaitForSingleObject(ParentAbort, 0) <> $102 then Exit;
       WaitResult := WaitForSingleObject(ParentProcess, 100);
+      if not IsVerySilent then PumpMessages;
       if WaitForSingleObject(ParentAbort, 0) <> $102 then Exit;
       if WaitResult = 0 then
       begin
