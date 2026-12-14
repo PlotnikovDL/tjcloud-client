@@ -8,6 +8,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
     private const long TargetArchiveUncompressedBytes = 128L * 1024 * 1024;
     private const int DefaultMaxArchiveFiles = 500;
     private static readonly TimeSpan ClosedFileGrace = TimeSpan.FromMinutes(15);
+    internal static readonly TimeSpan QuotaRetryDelay = TimeSpan.FromHours(1);
 
     private readonly FolderAccess access = folderAccess ?? FolderAccess.Current;
     public event Action<QueueItem>? Progress;
@@ -16,7 +17,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
     public Task Run(CancellationToken ct = default) => Run(ct, null, null);
 
     public async Task Run(CancellationToken ct, CollectorStatus? verified, Func<IReadOnlyList<LocalFile>?>? prepareObservation,
-        Guid? passId = null)
+        Guid? passId = null, bool retryQuotaNow = false)
     {
         var pass = passId ?? Guid.NewGuid();
         queue.Bind(root, api.Endpoint.AbsoluteUri, sourceId);
@@ -42,10 +43,13 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         try { hasRoom = access.Read(() => queue.Capture(root, target, pass, ct, snapshot, ScanProgress, archiveOptions)); }
         catch (IOException error) when (error is not FileChangedException) { scanError = error; }
         // Статус уже известной передачи не зависит от доступности исходного каталога.
+        var quotaTracker = new QuotaPassTracker();
+        var pollNowTicks = DateTimeOffset.UtcNow.UtcTicks;
         var knownToPoll = queue.All()
             .Where(x => x.UploadId != null
-                && x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry or QueueState.Delivered or QueueState.Importing or QueueState.AwaitingImport
-                && x.NextAttemptTicks <= DateTimeOffset.UtcNow.UtcTicks)
+                && x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry or QueueState.QuotaExceeded
+                    or QueueState.Delivered or QueueState.Importing or QueueState.AwaitingImport
+                && (x.NextAttemptTicks <= pollNowTicks || (retryQuotaNow && x.State == QueueState.QuotaExceeded)))
             .ToList();
         await RunBounded(knownToPoll, concurrency, ct, async (known, token) =>
         {
@@ -58,7 +62,8 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
             }
             catch (TransportException error)
             {
-                SaveTransportFailure(known, error);
+                var saved = SaveTransportFailure(known, error);
+                if (error.QuotaExceeded) quotaTracker.Record(saved, error, saved.NextAttemptTicks);
                 if (error.StatusCode is not (410 or 413)) throw;
             }
         });
@@ -80,37 +85,39 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
             catch (FileChangedException error) { Save(known with { State = QueueState.Conflict, Error = error.Message }); throw; }
         }
         int detachedCount = 0;
-        await RunPendingTransfers(status, concurrency, scanError, ct, () => Interlocked.Increment(ref detachedCount));
+        await RunPendingTransfers(status, concurrency, scanError, retryQuotaNow, quotaTracker, ct, () => Interlocked.Increment(ref detachedCount));
         if (detachedCount > 0 && scanError == null)
         {
             try { access.Read(() => queue.Capture(root, target, pass, ct, null, ScanProgress, archiveOptions)); }
             catch (IOException error) when (error is not FileChangedException) { scanError = error; }
-            await RunPendingTransfers(status, concurrency, scanError, ct, null);
+            await RunPendingTransfers(status, concurrency, scanError, retryQuotaNow, quotaTracker, ct, null);
         }
         CleanupArchiveTemps();
         queue.CompactIfEmpty();
         if (scanError != null) throw scanError;
     }
 
-    private async Task RunPendingTransfers(CollectorStatus status, int concurrency, IOException? scanError, CancellationToken ct, Action? onDetached)
+    private async Task RunPendingTransfers(CollectorStatus status, int concurrency, IOException? scanError, bool retryQuotaNow,
+        QuotaPassTracker quotaTracker, CancellationToken ct, Action? onDetached)
     {
+        var nowTicks = DateTimeOffset.UtcNow.UtcTicks;
         var pending = queue.All()
-            .Where(x => x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry
-                && x.NextAttemptTicks <= DateTimeOffset.UtcNow.UtcTicks
+            .Where(x => x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry or QueueState.QuotaExceeded
+                && (x.NextAttemptTicks <= nowTicks || (retryQuotaNow && x.State == QueueState.QuotaExceeded))
                 && (scanError == null || (!x.IsArchive && x.RangeStart != null)))
             .ToList();
-        await RunBounded(pending, concurrency, ct, (item, token) => TransferWithErrorHandling(item, status, token, onDetached));
+        await RunBounded(pending, concurrency, ct, (item, token) => TransferWithErrorHandling(item, status, quotaTracker, token, onDetached));
     }
 
-    private async Task TransferWithErrorHandling(QueueItem item, CollectorStatus status, CancellationToken ct, Action? onDetached)
+    private async Task TransferWithErrorHandling(QueueItem item, CollectorStatus status, QuotaPassTracker quotaTracker, CancellationToken ct, Action? onDetached)
     {
         var current = item;
         try
         {
             if (current.IsArchive)
-                await TransferArchive(current, status, ct, updated => current = updated, onDetached);
+                await TransferArchive(current, status, quotaTracker, ct, updated => current = updated, onDetached);
             else
-                await TransferFile(current, status, ct);
+                await TransferFile(current, status, quotaTracker, ct);
         }
         catch (FileChangedException error)
         {
@@ -120,9 +127,58 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         }
         catch (TransportException error)
         {
-            SaveTransportFailure(current, error);
+            var saved = SaveTransportFailure(current, error);
+            if (error.QuotaExceeded) quotaTracker.Record(saved, error, saved.NextAttemptTicks);
             if (error.StatusCode is not (410 or 413)) throw;
         }
+    }
+
+    private bool DeferIfQuotaBlocked(QueueItem item, QuotaPassTracker quotaTracker)
+    {
+        if (!quotaTracker.TryDefer(item, out var retryAt, out var quotaMessage)) return false;
+        var saved = queue.Find(item.UploadPath) ?? item;
+        if (saved.JobId == null && saved.State != QueueState.AwaitingImport)
+            Save(saved with { State = QueueState.QuotaExceeded, Attempts = saved.Attempts + 1, NextAttemptTicks = retryAt, Error = quotaMessage });
+        return true;
+    }
+
+    private sealed class QuotaPassTracker
+    {
+        private readonly object gate = new();
+        private bool areaBlocked;
+        private long rejectedUnregisteredSize = long.MaxValue;
+        private long nextAttemptTicks;
+        private string message = "";
+
+        public void Record(QueueItem item, TransportException error, long retryAtTicks)
+        {
+            lock (gate)
+            {
+                if (error.AreaQuotaBlocked) areaBlocked = true;
+                else if (item.UploadId == null)
+                    rejectedUnregisteredSize = Math.Min(rejectedUnregisteredSize, QuotaBytes(item));
+                if (nextAttemptTicks == 0 || retryAtTicks < nextAttemptTicks) nextAttemptTicks = retryAtTicks;
+                message = error.Message;
+            }
+        }
+
+        public bool TryDefer(QueueItem item, out long retryAtTicks, out string errorMessage)
+        {
+            lock (gate)
+            {
+                if (areaBlocked || (item.UploadId == null && QuotaBytes(item) >= rejectedUnregisteredSize))
+                {
+                    retryAtTicks = nextAttemptTicks;
+                    errorMessage = message;
+                    return true;
+                }
+                retryAtTicks = 0;
+                errorMessage = "";
+                return false;
+            }
+        }
+
+        private static long QuotaBytes(QueueItem item) => item.IsArchive ? item.UncompressedBytes : item.File.Size;
     }
 
     private static async Task RunBounded<T>(IReadOnlyList<T> items, int concurrency, CancellationToken ct, Func<T, CancellationToken, Task> action)
@@ -203,7 +259,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         ArchivePacker.CleanupOrphans(queue.TempDirectory, active);
     }
 
-    private async Task TransferArchive(QueueItem item, CollectorStatus status, CancellationToken ct,
+    private async Task TransferArchive(QueueItem item, CollectorStatus status, QuotaPassTracker quotaTracker, CancellationToken ct,
         Action<QueueItem> trackCurrent, Action? onDetached)
     {
         while (true)
@@ -223,6 +279,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
                     Error = $"Размер или число файлов архива превышает лимит сервера ({maxUncompressed} Б, {status.MaxArchiveFiles} файлов). Остальная очередь продолжается." });
                 return;
             }
+            if (DeferIfQuotaBlocked(item, quotaTracker)) return;
 
             var tempPath = ArchivePacker.TempPathFor(queue.TempDirectory, item.UploadPath);
             PackedArchive packed;
@@ -316,7 +373,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         }
     }
 
-    private async Task TransferFile(QueueItem item, CollectorStatus status, CancellationToken ct)
+    private async Task TransferFile(QueueItem item, CollectorStatus status, QuotaPassTracker quotaTracker, CancellationToken ct)
     {
         if (item is { RangeStart: null, UploadId: null, JobId: null, Offset: 0 } && item.File.Size is 0 or 3)
         {
@@ -335,6 +392,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
                 Error = $"Размер файла {item.File.Size} байт превышает лимит {Math.Min(status.MaxFileBytes, 2147483648L)} байт. Остальная очередь продолжается. После устранения причины нажмите «Повторить выбранное»." });
             return;
         }
+        if (DeferIfQuotaBlocked(item, quotaTracker)) return;
         using var locked = item.RangeStart == null ? access.Read(() => new LockedLog(root, item.File)) : null;
         var hash = locked?.Hash() ?? item.Hash;
         if (locked != null) access.Read(locked.Verify);
@@ -377,7 +435,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
             Save(item with { State = QueueState.AwaitingImport, Attempts = 0, NextAttemptTicks = 0, Error = "" });
         }
     }
-    private void SaveTransportFailure(QueueItem item, TransportException error)
+    private QueueItem SaveTransportFailure(QueueItem item, TransportException error)
     {
         var saved = queue.Find(item.UploadPath) ?? item;
         var attempts = saved.Attempts + 1;
@@ -387,13 +445,24 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
             409 => QueueState.Conflict,
             410 when published => QueueState.ImportStatusUnavailable,
             410 => QueueState.Expired,
+            413 when error.QuotaExceeded => published ? saved.State : QueueState.QuotaExceeded,
             _ when error.Transient => published ? saved.State : QueueState.Retry,
             _ => QueueState.Error
         };
-        var nextAttempt = error.Transient
-            ? DateTimeOffset.UtcNow.AddSeconds(Math.Min(900, 5 * Math.Pow(2, Math.Min(attempts - 1, 8))) + Random.Shared.NextDouble() * 2).UtcTicks : 0;
-        Save(saved with { State = state, Attempts = attempts, NextAttemptTicks = nextAttempt,
-            Error = state == QueueState.ImportStatusUnavailable ? "Файл принят. Статус импорта недоступен." : error.Message });
+        var nextAttempt = error.QuotaExceeded
+            ? DateTimeOffset.UtcNow.Add(QuotaRetryDelay).UtcTicks
+            : error.Transient
+                ? DateTimeOffset.UtcNow.AddSeconds(Math.Min(900, 5 * Math.Pow(2, Math.Min(attempts - 1, 8))) + Random.Shared.NextDouble() * 2).UtcTicks
+                : 0;
+        var updated = saved with
+        {
+            State = state,
+            Attempts = attempts,
+            NextAttemptTicks = nextAttempt,
+            Error = state == QueueState.ImportStatusUnavailable ? "Файл принят. Статус импорта недоступен." : error.Message
+        };
+        Save(updated);
+        return updated;
     }
     private void Save(QueueItem item) { queue.Save(item); Progress?.Invoke(item); }
     private static QueueItem Apply(QueueItem item, Upload upload, bool completed = false)

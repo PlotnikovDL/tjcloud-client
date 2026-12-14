@@ -56,12 +56,13 @@ public partial class MainWindow
         catch (Exception error) { OperationFailed(error); }
     }
 
-    private async Task<string?[]> DeliverFolders(ClientProfile active, CancellationToken ct, CollectorStatus? verified, bool scheduled)
+    private async Task<(string?[] FolderErrors, bool QuotaExceeded)> DeliverFolders(ClientProfile active, CancellationToken ct, CollectorStatus? verified, bool scheduled, bool retryQuotaNow = false)
     {
         var passId = Guid.NewGuid();
         var folders = active.Folders;
         var rows = new IReadOnlyList<QueueRow>[folders.Count];
         var scanLines = new string?[folders.Count];
+        var quotaFlags = new bool[folders.Count];
         async Task<string?> Deliver(JournalFolder folder, int index)
         {
             try
@@ -92,7 +93,9 @@ public partial class MainWindow
                 var lastProgress = DateTimeOffset.MinValue;
                 void Publish()
                 {
-                    var current = RowsForFolder(queue.All(), folder.Path, folders.Count > 1);
+                    var items = queue.All();
+                    quotaFlags[index] = items.Any(x => x.State == QueueState.QuotaExceeded);
+                    var current = RowsForFolder(items, folder.Path, folders.Count > 1);
                     Dispatcher.BeginInvoke(() =>
                     {
                         rows[index] = current;
@@ -108,7 +111,7 @@ public partial class MainWindow
                 try
                 {
                     await engine.Run(ct, verified,
-                        () => queue.PrepareObservation(folder.Path, active.Mode, active.Since, ct, Scanned), passId);
+                        () => queue.PrepareObservation(folder.Path, active.Mode, active.Since, ct, Scanned), passId, retryQuotaNow);
                 }
                 finally { Publish(); }
                 return null;
@@ -122,7 +125,8 @@ public partial class MainWindow
                     : $"Не удалось прочитать {folder.Path}. Проверьте доступ к папке.";
             }
         }
-        return await Task.WhenAll(folders.Select((folder, index) => Task.Run(() => Deliver(folder, index), ct)));
+        var folderErrors = await Task.WhenAll(folders.Select((folder, index) => Task.Run(() => Deliver(folder, index), ct)));
+        return (folderErrors, quotaFlags.Any(x => x));
     }
 
     private static bool IsFolderUnavailable(Exception error) => error is not FileChangedException and not QueueFullException
