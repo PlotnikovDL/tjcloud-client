@@ -84,6 +84,7 @@ tests.Add(("wpf_compact_disclosure_receiver_actions_lifecycle", TjClient.Wpf.Com
 tests.Add(("wpf_queue_readable_units_exact_bytes_tooltip_fits_column", TjClient.Wpf.QueuePresentationTests.ReadableProgress));
 tests.Add(("wpf_queue_folders_large_queue_filter_refresh_and_retry_identity", () => TjClient.Wpf.MainWindow.CaptureQueueFolders()));
 tests.Add(("wpf_queue_actual_text_cells_align_with_headers", TjClient.Wpf.QueuePresentationTests.AlignedCells));
+tests.Add(("wpf_queue_archive_row_presentation", ArchiveTests.ArchiveQueueRowPresentation));
 tests.Add(("wpf_branding_tray_uses_custom_icon", TjClient.Wpf.BrandingTests.TrayIcon));
 tests.Add(("wpf_branding_icon_lives_until_actual_close", TjClient.Wpf.BrandingTests.IconLifetime));
 tests.Add(("wpf_branding_window_uses_multisize_icon", TjClient.Wpf.BrandingTests.WindowIcon));
@@ -115,6 +116,11 @@ tests.Add(("updater_signed_prepare_fail_closed_and_second_signature", SignedUpda
 tests.Add(("updater_wpf_timeout_abort_keeps_latest_pause_intent", TjClient.Wpf.UpdateStopTests.TimeoutAndPause));
 tests.Add(("updater_wpf_exception_aborts_without_persisting_pause", TjClient.Wpf.UpdateStopTests.FailedDrain));
 tests.Add(("wpf_check_pause_bounded_exit_and_explicit_oversize_retry", TjClient.Wpf.WindowTests.Cancellation));
+tests.Add(("archive_closed_files_batch_without_sqlite_payload", ArchiveTests.ClosedFilesBatchWithoutSqlitePayload));
+tests.Add(("archive_deterministic_packing_and_mid_archive_resume", ArchiveTests.DeterministicPackingAndMidArchiveResume));
+tests.Add(("archive_preregistration_growing_file_detaches_cleanly", ArchiveTests.PreRegistrationGrowingFileDetachesCleanly));
+tests.Add(("archive_parallel_transfers_and_fatal_error_stops_siblings", ArchiveTests.ParallelTransfersAndFatalErrorStopsSiblings));
+tests.Add(("archive_sqlite_vacuum_reclaims_payload_space", ArchiveTests.SqliteVacuumReclaimsPayloadSpace));
 var failed = 0;
 var selectedTests = tests.Where(t => args.Length == 0 || t.Name.Contains(args[0], StringComparison.Ordinal)).ToList();
 foreach (var test in selectedTests)

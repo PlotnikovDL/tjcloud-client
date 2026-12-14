@@ -7,7 +7,7 @@ using System.Text.Json;
 
 namespace TjClient.Core;
 
-public sealed record CollectorStatus(int ProtocolVersion, long SourceId, string SourceName, int ChunkBytes, long MaxFileBytes, bool SupportsPassNumbers = false);
+public sealed record CollectorStatus(int ProtocolVersion, long SourceId, string SourceName, int ChunkBytes, long MaxFileBytes, bool SupportsPassNumbers = false, bool SupportsArchives = false, long MaxArchiveUncompressedBytes = 0, int MaxArchiveFiles = 0);
 public sealed record Upload(string UploadId, string RelativePath, long SizeBytes, long ReceivedBytes, string Status, long? JobId, string? Error, long? PassNumber = null);
 
 public sealed class CollectorClient : IDisposable
@@ -41,11 +41,26 @@ public sealed class CollectorClient : IDisposable
         var payload = JsonSerializer.Serialize(registration);
         return Send<Upload>(HttpMethod.Post, "uploads", () => new StringContent(payload, Encoding.UTF8, "application/json"), ct);
     }
+    public Task<Upload> RegisterArchive(string relative, long size, string hash, long uncompressedBytes, int fileCount, CancellationToken ct = default, Guid? passId = null)
+    {
+        var registration = new Dictionary<string, object>
+        {
+            ["relative_path"] = relative,
+            ["size_bytes"] = size,
+            ["sha256"] = hash,
+            ["kind"] = "archive",
+            ["uncompressed_bytes"] = uncompressedBytes,
+            ["file_count"] = fileCount
+        };
+        if (passId.HasValue) registration["pass_id"] = passId.Value;
+        var payload = JsonSerializer.Serialize(registration);
+        return Send<Upload>(HttpMethod.Post, "uploads", () => new StringContent(payload, Encoding.UTF8, "application/json"), ct);
+    }
     public async Task<Upload> Chunk(string id, long offset, byte[] data, CancellationToken ct = default)
     {
         if (data.Length > 4 * 1024 * 1024 || data.Length == 0) throw new ArgumentOutOfRangeException(nameof(data));
         using var memory = new MemoryStream();
-        using (var gzip = new GZipStream(memory, CompressionLevel.Fastest, true)) await gzip.WriteAsync(data, ct);
+        using (var gzip = new GZipStream(memory, CompressionLevel.Optimal, true)) await gzip.WriteAsync(data, ct);
         var compressed = memory.ToArray();
         var chunkHash = Convert.ToHexStringLower(SHA256.HashData(data));
         return await Send<Upload>(HttpMethod.Put, $"uploads/{Id(id)}/chunk?offset={offset}", () =>
@@ -53,6 +68,18 @@ public sealed class CollectorClient : IDisposable
             var body = new ByteArrayContent(compressed);
             body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
             body.Headers.ContentEncoding.Add("gzip");
+            return body;
+        }, ct, chunkHash);
+    }
+    public Task<Upload> ArchiveChunk(string id, long offset, byte[] data, CancellationToken ct = default)
+    {
+        if (data.Length > 4 * 1024 * 1024 || data.Length == 0) throw new ArgumentOutOfRangeException(nameof(data));
+        var chunkHash = Convert.ToHexStringLower(SHA256.HashData(data));
+        return Send<Upload>(HttpMethod.Put, $"uploads/{Id(id)}/chunk?offset={offset}", () =>
+        {
+            var body = new ByteArrayContent(data);
+            body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            body.Headers.ContentEncoding.Add("identity");
             return body;
         }, ct, chunkHash);
     }

@@ -1,7 +1,14 @@
+using System.Runtime.ExceptionServices;
+
 namespace TjClient.Core;
 
 public sealed class ClientEngine(string root, long sourceId, QueueStore queue, CollectorClient api, FolderAccess? folderAccess = null)
 {
+    private const int MaxConcurrency = 4;
+    private const long TargetArchiveUncompressedBytes = 128L * 1024 * 1024;
+    private const int DefaultMaxArchiveFiles = 500;
+    private static readonly TimeSpan ClosedFileGrace = TimeSpan.FromMinutes(15);
+
     private readonly FolderAccess access = folderAccess ?? FolderAccess.Current;
     public event Action<QueueItem>? Progress;
     public event Action<int>? ScanProgress;
@@ -26,29 +33,41 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         RecipientVerified?.Invoke();
         var target = Math.Min(status.MaxFileBytes, 1024 * 1024);
         queue.RememberBatchLimit(target);
+        var archiveOptions = BuildArchiveOptions(status);
+        int concurrency = status.SupportsArchives ? MaxConcurrency : 1;
+        CleanupArchiveTemps();
         var snapshot = access.Read(() => prepareObservation?.Invoke());
         IOException? scanError = null;
         bool hasRoom = true;
-        try { hasRoom = access.Read(() => queue.Capture(root, target, pass, ct, snapshot, ScanProgress)); }
+        try { hasRoom = access.Read(() => queue.Capture(root, target, pass, ct, snapshot, ScanProgress, archiveOptions)); }
         catch (IOException error) when (error is not FileChangedException) { scanError = error; }
         // Статус уже известной передачи не зависит от доступности исходного каталога.
-        foreach (var known in queue.All().Where(x => x.UploadId != null && x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry or QueueState.Delivered or QueueState.Importing or QueueState.AwaitingImport))
+        var knownToPoll = queue.All()
+            .Where(x => x.UploadId != null
+                && x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry or QueueState.Delivered or QueueState.Importing or QueueState.AwaitingImport
+                && x.NextAttemptTicks <= DateTimeOffset.UtcNow.UtcTicks)
+            .ToList();
+        await RunBounded(knownToPoll, concurrency, ct, async (known, token) =>
         {
-            ct.ThrowIfCancellationRequested();
-            if (known.NextAttemptTicks > DateTimeOffset.UtcNow.UtcTicks) continue;
-            try { Save(Apply(known, await api.Get(known.UploadId!, ct))); }
+            try
+            {
+                var updated = Apply(known, await api.Get(known.UploadId!, token));
+                Save(updated);
+                if (updated.IsArchive && ShouldDeleteArchiveTemp(updated.State))
+                    ArchivePacker.DeleteQuietly(ArchivePacker.TempPathFor(queue.TempDirectory, updated.UploadPath));
+            }
             catch (TransportException error)
             {
                 SaveTransportFailure(known, error);
                 if (error.StatusCode is not (410 or 413)) throw;
             }
-        }
+        });
         if (!hasRoom && scanError == null)
         {
-            try { access.Read(() => queue.Capture(root, target, pass, ct, snapshot, ScanProgress)); }
+            try { access.Read(() => queue.Capture(root, target, pass, ct, snapshot, ScanProgress, archiveOptions)); }
             catch (IOException error) when (error is not FileChangedException) { scanError = error; }
         }
-        foreach (var known in queue.All().Where(x => x.RangeStart == null && x.Hash.Length != 0 && x.State is QueueState.Delivered or QueueState.Importing or QueueState.Imported or QueueState.ImportFailed or QueueState.Expired or QueueState.ImportStatusUnavailable))
+        foreach (var known in queue.All().Where(x => !x.IsArchive && x.RangeStart == null && x.Hash.Length != 0 && x.State is QueueState.Delivered or QueueState.Importing or QueueState.Imported or QueueState.ImportFailed or QueueState.Expired or QueueState.ImportStatusUnavailable))
         {
             ct.ThrowIfCancellationRequested();
             if (!access.Read(() => File.Exists(Path.Combine(root, known.File.RelativePath)))) continue;
@@ -60,25 +79,244 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
             }
             catch (FileChangedException error) { Save(known with { State = QueueState.Conflict, Error = error.Message }); throw; }
         }
-        foreach (var item in queue.All().Where(x => x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry))
+        int detachedCount = 0;
+        await RunPendingTransfers(status, concurrency, scanError, ct, () => Interlocked.Increment(ref detachedCount));
+        if (detachedCount > 0 && scanError == null)
         {
-            ct.ThrowIfCancellationRequested();
-            if (item.NextAttemptTicks > DateTimeOffset.UtcNow.UtcTicks || (scanError != null && item.RangeStart == null)) continue;
-            try { await Transfer(item, status, ct); }
-            catch (FileChangedException error)
-            {
-                Save(queue.All().Single(x => x.UploadPath == item.UploadPath) with { State = QueueState.Conflict, Error = error.Message });
-                throw;
-            }
-            catch (TransportException error)
-            {
-                SaveTransportFailure(item, error);
-                if (error.StatusCode is not (410 or 413)) throw;
-            }
+            try { access.Read(() => queue.Capture(root, target, pass, ct, null, ScanProgress, archiveOptions)); }
+            catch (IOException error) when (error is not FileChangedException) { scanError = error; }
+            await RunPendingTransfers(status, concurrency, scanError, ct, null);
         }
+        CleanupArchiveTemps();
+        queue.CompactIfEmpty();
         if (scanError != null) throw scanError;
     }
-    private async Task Transfer(QueueItem item, CollectorStatus status, CancellationToken ct)
+
+    private async Task RunPendingTransfers(CollectorStatus status, int concurrency, IOException? scanError, CancellationToken ct, Action? onDetached)
+    {
+        var pending = queue.All()
+            .Where(x => x.State is QueueState.Pending or QueueState.Uploading or QueueState.Retry
+                && x.NextAttemptTicks <= DateTimeOffset.UtcNow.UtcTicks
+                && (scanError == null || (!x.IsArchive && x.RangeStart != null)))
+            .ToList();
+        await RunBounded(pending, concurrency, ct, (item, token) => TransferWithErrorHandling(item, status, token, onDetached));
+    }
+
+    private async Task TransferWithErrorHandling(QueueItem item, CollectorStatus status, CancellationToken ct, Action? onDetached)
+    {
+        var current = item;
+        try
+        {
+            if (current.IsArchive)
+                await TransferArchive(current, status, ct, updated => current = updated, onDetached);
+            else
+                await TransferFile(current, status, ct);
+        }
+        catch (FileChangedException error)
+        {
+            var saved = queue.Find(current.UploadPath) ?? current;
+            Save(saved with { State = QueueState.Conflict, Error = error.Message });
+            throw;
+        }
+        catch (TransportException error)
+        {
+            SaveTransportFailure(current, error);
+            if (error.StatusCode is not (410 or 413)) throw;
+        }
+    }
+
+    private static async Task RunBounded<T>(IReadOnlyList<T> items, int concurrency, CancellationToken ct, Func<T, CancellationToken, Task> action)
+    {
+        if (items.Count == 0) return;
+        if (concurrency <= 1 || items.Count == 1)
+        {
+            foreach (var item in items)
+            {
+                ct.ThrowIfCancellationRequested();
+                await action(item, ct);
+            }
+            return;
+        }
+        using var groupCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var gate = new SemaphoreSlim(concurrency, concurrency);
+        object errorLock = new();
+        Exception? fatal = null;
+        var tasks = new List<Task>(items.Count);
+        foreach (var item in items)
+        {
+            tasks.Add(Task.Run(async () =>
+            {
+                bool acquired = false;
+                try
+                {
+                    await gate.WaitAsync(groupCts.Token);
+                    acquired = true;
+                    groupCts.Token.ThrowIfCancellationRequested();
+                    await action(item, groupCts.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && groupCts.IsCancellationRequested)
+                {
+                    // Соседний поток уже остановил проход критической ошибкой.
+                }
+                catch (Exception error)
+                {
+                    lock (errorLock)
+                    {
+                        if (fatal == null)
+                        {
+                            fatal = error;
+                            groupCts.Cancel();
+                        }
+                    }
+                }
+                finally
+                {
+                    if (acquired) gate.Release();
+                }
+            }, CancellationToken.None));
+        }
+        await Task.WhenAll(tasks);
+        ct.ThrowIfCancellationRequested();
+        if (fatal != null) ExceptionDispatchInfo.Capture(fatal).Throw();
+    }
+
+    private static ArchiveOptions? BuildArchiveOptions(CollectorStatus status)
+    {
+        if (!status.SupportsArchives || status.MaxArchiveUncompressedBytes <= 0 || status.MaxArchiveFiles <= 0)
+            return null;
+        var maxUncompressed = Math.Min(status.MaxArchiveUncompressedBytes, status.MaxFileBytes);
+        if (maxUncompressed <= 0) return null;
+        var target = Math.Min(TargetArchiveUncompressedBytes, maxUncompressed);
+        var maxFiles = Math.Min(DefaultMaxArchiveFiles, status.MaxArchiveFiles);
+        return new ArchiveOptions(target, maxUncompressed, maxFiles, ClosedFileGrace);
+    }
+
+    private static bool ShouldDeleteArchiveTemp(QueueState state) =>
+        state is QueueState.Delivered or QueueState.AwaitingImport or QueueState.Importing
+            or QueueState.Imported or QueueState.ImportFailed or QueueState.ImportStatusUnavailable;
+
+    private void CleanupArchiveTemps()
+    {
+        var active = queue.All()
+            .Where(x => x.IsArchive && !ShouldDeleteArchiveTemp(x.State))
+            .Select(x => x.UploadPath);
+        ArchivePacker.CleanupOrphans(queue.TempDirectory, active);
+    }
+
+    private async Task TransferArchive(QueueItem item, CollectorStatus status, CancellationToken ct,
+        Action<QueueItem> trackCurrent, Action? onDetached)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            trackCurrent(item);
+            var maxUncompressed = Math.Min(status.MaxArchiveUncompressedBytes, status.MaxFileBytes);
+            if (!status.SupportsArchives || maxUncompressed <= 0 || status.MaxArchiveFiles <= 0)
+            {
+                Save(item with { State = QueueState.Error, NextAttemptTicks = 0,
+                    Error = "Сервер не поддерживает пакетную передачу архивов ТЖ." });
+                return;
+            }
+            if (item.UncompressedBytes > maxUncompressed || item.ArchiveFiles!.Count > status.MaxArchiveFiles)
+            {
+                Save(item with { State = QueueState.Error, NextAttemptTicks = 0,
+                    Error = $"Размер или число файлов архива превышает лимит сервера ({maxUncompressed} Б, {status.MaxArchiveFiles} файлов). Остальная очередь продолжается." });
+                return;
+            }
+
+            var tempPath = ArchivePacker.TempPathFor(queue.TempDirectory, item.UploadPath);
+            PackedArchive packed;
+            if (item.File.Size > 0 && item.Hash.Length == 64 && ArchivePacker.VerifyTempFile(tempPath, item.File.Size, item.Hash, ct))
+            {
+                packed = new PackedArchive(tempPath, item.File.Size, item.Hash);
+            }
+            else
+            {
+                try
+                {
+                    packed = ArchivePacker.Pack(root, item.ArchiveFiles!, queue.TempDirectory, item.UploadPath, access, ct,
+                        allowGrowing: item.UploadId != null);
+                }
+                catch (ArchiveFileChangedException changed)
+                {
+                    if (item.UploadId != null) throw new FileChangedException();
+                    ArchivePacker.DeleteQuietly(tempPath);
+                    bool exists = access.Read(() => File.Exists(Path.Combine(root, changed.File.RelativePath)));
+                    var replacement = queue.DetachArchiveFile(item, changed.File, exists);
+                    onDetached?.Invoke();
+                    if (replacement == null)
+                    {
+                        Progress?.Invoke(item with { State = QueueState.Imported });
+                        return;
+                    }
+                    item = replacement;
+                    Progress?.Invoke(item);
+                    continue;
+                }
+            }
+
+            if (packed.CompressedBytes > maxUncompressed || packed.CompressedBytes > 2147483648L)
+            {
+                ArchivePacker.DeleteQuietly(packed.TempFilePath);
+                Save(item with { State = QueueState.Error, NextAttemptTicks = 0,
+                    Error = $"Размер сжатого архива {packed.CompressedBytes} байт превышает лимит сервера. Остальная очередь продолжается." });
+                return;
+            }
+            if (item.Hash.Length != 0 && item.Hash != packed.Sha256) throw new FileChangedException();
+            if (item.File.Size != packed.CompressedBytes || item.Hash != packed.Sha256)
+            {
+                item = item with { File = item.File with { Size = packed.CompressedBytes }, Hash = packed.Sha256 };
+                trackCurrent(item);
+                Save(item);
+            }
+            if (item.UploadId == null)
+            {
+                item = Apply(item, await api.RegisterArchive(item.UploadPath, item.File.Size, item.Hash,
+                    item.UncompressedBytes, item.ArchiveFiles!.Count, ct,
+                    status.SupportsPassNumbers ? item.PassId : null));
+                trackCurrent(item);
+                Save(item);
+            }
+            if (item.State != QueueState.Uploading)
+            {
+                if (ShouldDeleteArchiveTemp(item.State)) ArchivePacker.DeleteQuietly(packed.TempFilePath);
+                return;
+            }
+            using (var archiveStream = new FileStream(packed.TempFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan))
+            {
+                archiveStream.Position = item.Offset;
+                while (item.Offset < item.File.Size)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int count = (int)Math.Min(status.ChunkBytes, item.File.Size - item.Offset);
+                    var bytes = new byte[count];
+                    await archiveStream.ReadExactlyAsync(bytes, ct);
+                    var upload = await api.ArchiveChunk(item.UploadId!, item.Offset, bytes, ct);
+                    if (upload.ReceivedBytes != item.Offset + bytes.Length)
+                        throw new InvalidDataException("Сервер подтвердил неверное смещение.");
+                    item = Apply(item, upload);
+                    trackCurrent(item);
+                    Save(item);
+                }
+            }
+            try
+            {
+                var result = await api.Complete(item.UploadId!, ct);
+                item = Apply(item, result, completed: true);
+                trackCurrent(item);
+                Save(item);
+                if (ShouldDeleteArchiveTemp(item.State)) ArchivePacker.DeleteQuietly(packed.TempFilePath);
+            }
+            catch (TransportException error) when (error.PublicationPending)
+            {
+                Save(item with { State = QueueState.AwaitingImport, Attempts = 0, NextAttemptTicks = 0, Error = "" });
+                ArchivePacker.DeleteQuietly(packed.TempFilePath);
+            }
+            return;
+        }
+    }
+
+    private async Task TransferFile(QueueItem item, CollectorStatus status, CancellationToken ct)
     {
         if (item is { RangeStart: null, UploadId: null, JobId: null, Offset: 0 } && item.File.Size is 0 or 3)
         {
@@ -141,7 +379,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
     }
     private void SaveTransportFailure(QueueItem item, TransportException error)
     {
-        var saved = queue.All().Single(x => x.UploadPath == item.UploadPath);
+        var saved = queue.Find(item.UploadPath) ?? item;
         var attempts = saved.Attempts + 1;
         var published = saved.JobId != null || saved.State == QueueState.AwaitingImport;
         var state = error.StatusCode switch

@@ -46,7 +46,8 @@ public partial class MainWindow
 
         internal void Summarize()
         {
-            fileCount = files.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            fileCount = files.Where(file => file.ArchiveFileCount > 0).Sum(file => file.ArchiveFileCount)
+                + files.Where(file => file.ArchiveFileCount == 0).Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count();
             foreach (var file in files)
             {
                 states[file.Code] = states.GetValueOrDefault(file.Code) + 1;
@@ -104,11 +105,35 @@ public partial class MainWindow
     }
 
     private static List<QueueRow> RowsForFolder(IReadOnlyList<QueueItem> items, string root, bool multiple) =>
-        items.Select(x => new QueueRow(x.File.RelativePath, StateName(x.State), x.Offset, x.File.Size, x.DisplayNumber?.ToString() ?? "", x.Error)
+        items.Select(x =>
         {
-            Key = x.UploadPath, Root = root, RangeStart = x.RangeStart, Code = x.State, ShowRoot = multiple,
-            HasError = x.State is QueueState.Error or QueueState.Conflict or QueueState.Expired or QueueState.ImportFailed
-                or QueueState.ImportStatusUnavailable or QueueState.Retry || !string.IsNullOrWhiteSpace(x.Error)
+            if (x.IsArchive)
+            {
+                var shortKey = Path.GetFileName(x.ArchivePath ?? "");
+                if (shortKey.Length > 8) shortKey = shortKey[..8];
+                var count = x.ArchiveFiles!.Count;
+                var displaySize = x.File.Size > 0 ? x.File.Size : x.UncompressedBytes;
+                var sample = string.Join("\n", x.ArchiveFiles.Take(5).Select(f => "  " + f.RelativePath.Replace('/', '\\')));
+                if (count > 5) sample += $"\n  ... и ещё {count - 5:N0}";
+                return new QueueRow($"Архив ТЖ ({shortKey})", StateName(x.State), x.Offset, displaySize, x.DisplayNumber?.ToString() ?? "", x.Error)
+                {
+                    Key = x.UploadPath,
+                    Root = root,
+                    Code = x.State,
+                    ShowRoot = multiple,
+                    ArchiveFileCount = count,
+                    UncompressedBytes = x.UncompressedBytes,
+                    ArchiveSummary = sample,
+                    HasError = x.State is QueueState.Error or QueueState.Conflict or QueueState.Expired or QueueState.ImportFailed
+                        or QueueState.ImportStatusUnavailable or QueueState.Retry || !string.IsNullOrWhiteSpace(x.Error)
+                };
+            }
+            return new QueueRow(x.File.RelativePath, StateName(x.State), x.Offset, x.File.Size, x.DisplayNumber?.ToString() ?? "", x.Error)
+            {
+                Key = x.UploadPath, Root = root, RangeStart = x.RangeStart, Code = x.State, ShowRoot = multiple,
+                HasError = x.State is QueueState.Error or QueueState.Conflict or QueueState.Expired or QueueState.ImportFailed
+                    or QueueState.ImportStatusUnavailable or QueueState.Retry || !string.IsNullOrWhiteSpace(x.Error)
+            };
         }).ToList();
 
     private void DisplayRows(IReadOnlyList<QueueRow> rows)

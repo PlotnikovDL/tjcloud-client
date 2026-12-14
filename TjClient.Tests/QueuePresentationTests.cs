@@ -84,4 +84,13 @@ public partial class MainWindow
             Assert.True(text.DesiredSize.Width <= QueueGrid.Columns[2].ActualWidth - 2, "Читаемый прогресс должен помещаться в колонку с отступами");
         }
     }
+    internal void AssertArchiveQueueRow(QueueItem archiveItem)
+    {
+        ShowQueue([archiveItem]);
+        var row = QueueGrid.Items.Cast<QueueRow>().Single(x => !x.IsFolder);
+        Assert.True(row.Name.StartsWith("Архив ТЖ (", StringComparison.Ordinal), "Неверное имя строки архива: " + row.Name);
+        Assert.Equal("файлов: 7", row.CountLabel);
+        Assert.Equal("2 / 4 КиБ", row.Progress);
+        Assert.True(row.Details.Contains("архив из 7 файлов") && row.Details.Contains("... и ещё 2"), row.Details);
+    }
 }
