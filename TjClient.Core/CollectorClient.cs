@@ -169,6 +169,20 @@ public sealed class CollectorClient : IDisposable
             if (code == 503 && method == HttpMethod.Post && path.EndsWith("/complete", StringComparison.Ordinal)
                 && await IsPublicationPending(response, ct))
                 throw new TransportException(503, true, "Файл принят, ожидается обработка.") { PublicationPending = true };
+            if (code == 413)
+            {
+                var detail = await TryReadDetail(response, ct);
+                if (IsQuotaDetail(detail))
+                {
+                    trace?.Invoke($"http-error {SanitizePath(method, path)} HTTP/413 quota");
+                    throw new TransportException(413, false,
+                        "Сервер не принимает журналы: исчерпана квота приёма. Передача будет повторена автоматически.")
+                    {
+                        QuotaExceeded = true,
+                        AreaQuotaBlocked = IsAreaQuotaBlockedDetail(detail)
+                    };
+                }
+            }
             trace?.Invoke($"http-error {SanitizePath(method, path)} HTTP/{code}");
             throw new TransportException(code, code is 408 or 429 or 500 or 502 or 503 or 504, code switch
             {
@@ -226,23 +240,35 @@ public sealed class CollectorClient : IDisposable
         return $"{method.Method} /api/collector/v1/{clean}";
     }
 
-    private static async Task<bool> IsPublicationPending(HttpResponseMessage response, CancellationToken ct)
-    {
+    internal static bool IsQuotaDetail(string? detail) => detail is
+        "Исчерпана квота приёма области"
+        or "Исчерпана квота области"
+        or "Исчерпана общая квота приёма";
+
+    internal static bool IsAreaQuotaBlockedDetail(string? detail) => detail is
+        "Исчерпана квота области";
+
+    private static async Task<bool> IsPublicationPending(HttpResponseMessage response, CancellationToken ct) =>
         // В версии 1 приёмник области подтверждает публикацию этим ответом до появления задания.
+        await TryReadDetail(response, ct) == "Файл сохранён, ожидается подтверждение автозагрузки";
+
+    private static async Task<string?> TryReadDetail(HttpResponseMessage response, CancellationToken ct)
+    {
         if (response.Content.Headers.ContentType?.MediaType != "application/json" || response.Content.Headers.ContentLength > 1024)
-            return false;
+            return null;
         var bytes = new byte[1025];
         using var stream = await response.Content.ReadAsStreamAsync(ct);
         var size = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken: ct);
-        if (size == bytes.Length) return false;
+        if (size == bytes.Length) return null;
         try
         {
             using var json = JsonDocument.Parse(bytes.AsMemory(0, size));
             return json.RootElement.ValueKind == JsonValueKind.Object
                 && json.RootElement.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String
-                && detail.GetString() == "Файл сохранён, ожидается подтверждение автозагрузки";
+                ? detail.GetString()
+                : null;
         }
-        catch (JsonException) { return false; }
+        catch (JsonException) { return null; }
     }
     public void Dispose() { if (ownsClient) client.Dispose(); }
 }

@@ -85,6 +85,7 @@ tests.Add(("wpf_queue_readable_units_exact_bytes_tooltip_fits_column", TjClient.
 tests.Add(("wpf_queue_folders_large_queue_filter_refresh_and_retry_identity", () => TjClient.Wpf.MainWindow.CaptureQueueFolders()));
 tests.Add(("wpf_queue_actual_text_cells_align_with_headers", TjClient.Wpf.QueuePresentationTests.AlignedCells));
 tests.Add(("wpf_queue_archive_row_presentation", ArchiveTests.ArchiveQueueRowPresentation));
+tests.Add(("wpf_quota_413_shows_in_queue_keeps_observation_and_allows_retry", TjClient.Wpf.QuotaRetryTests.WpfQuotaPresentationAndLifecycle));
 tests.Add(("wpf_branding_tray_uses_custom_icon", TjClient.Wpf.BrandingTests.TrayIcon));
 tests.Add(("wpf_branding_icon_lives_until_actual_close", TjClient.Wpf.BrandingTests.IconLifetime));
 tests.Add(("wpf_branding_window_uses_multisize_icon", TjClient.Wpf.BrandingTests.WindowIcon));
@@ -121,6 +122,11 @@ tests.Add(("archive_deterministic_packing_and_mid_archive_resume", ArchiveTests.
 tests.Add(("archive_preregistration_growing_file_detaches_cleanly", ArchiveTests.PreRegistrationGrowingFileDetachesCleanly));
 tests.Add(("archive_parallel_transfers_and_fatal_error_stops_siblings", ArchiveTests.ParallelTransfersAndFatalErrorStopsSiblings));
 tests.Add(("archive_sqlite_vacuum_reclaims_payload_space", ArchiveTests.SqliteVacuumReclaimsPayloadSpace));
+tests.Add(("transport_distinguishes_quota_413_from_size_limit_413", TjClient.Wpf.QuotaRetryTests.TransportClassification));
+tests.Add(("engine_quota_413_on_register_retries_hourly_and_delivers_after_freeing", TjClient.Wpf.QuotaRetryTests.RegisterQuotaRetryAndDeliver));
+tests.Add(("engine_quota_413_mid_transfer_resumes_offset_and_defers_siblings", TjClient.Wpf.QuotaRetryTests.MidTransferChunkQuotaAndAreaBlock));
+tests.Add(("engine_quota_partial_room_allows_smaller_file_and_never_retries_oversize", TjClient.Wpf.QuotaRetryTests.PartialRoomAllowsSmallerAndOversizeStaysError));
+tests.Add(("engine_archive_quota_413_retries_and_delivers", TjClient.Wpf.QuotaRetryTests.ArchiveQuotaRetry));
 var failed = 0;
 var selectedTests = tests.Where(t => args.Length == 0 || t.Name.Contains(args[0], StringComparison.Ordinal)).ToList();
 foreach (var test in selectedTests)
