@@ -12,6 +12,7 @@ public enum UpdateStage
     StartingInstaller,
     Installing,
     Declined,
+    RebootRequired,
     Failed
 }
 
@@ -91,7 +92,7 @@ public sealed class SignedUpdateBackend : IUpdateBackend
         void Report(UpdateStage stage, long received = 0, long total = 0, string? detail = null)
         {
             currentStage = stage;
-            if (stage is UpdateStage.Declined or UpdateStage.Failed) terminalReported = true;
+            if (stage is UpdateStage.Declined or UpdateStage.RebootRequired or UpdateStage.Failed) terminalReported = true;
             if (availableVersion != null)
                 lifetime.ReportProgress(new(stage, installedVersion, availableVersion, received, total, detail));
         }
@@ -112,6 +113,7 @@ public sealed class SignedUpdateBackend : IUpdateBackend
             Report(UpdateStage.Downloading, 0, item.UpdateSize);
             Directory.CreateDirectory(directory);
             var declinedInWindows = false;
+            var rebootRequiredInWindows = false;
             using var sparkle = new ApplicationSparkle(FeedUrl, Checker(), async installerPath =>
             {
                 token.ThrowIfCancellationRequested();
@@ -121,6 +123,12 @@ public sealed class SignedUpdateBackend : IUpdateBackend
                 {
                     declinedInWindows = true;
                     Report(UpdateStage.Declined, detail: "Запрос прав администратора отменён. Установка не выполнена, клиент продолжает работу в прежней версии.");
+                    return;
+                }
+                catch (RebootRequiredException)
+                {
+                    rebootRequiredInWindows = true;
+                    Report(UpdateStage.RebootRequired, detail: "Windows ожидает перезагрузки для завершения замены файлов TJCloud Client, поэтому обновление сейчас не установлено. Перезагрузите компьютер в удобное время и повторите обновление. Автоматическая перезагрузка не выполняется.");
                     return;
                 }
                 closed = true;
@@ -173,6 +181,7 @@ public sealed class SignedUpdateBackend : IUpdateBackend
             token.ThrowIfCancellationRequested();
             await sparkle.InstallUpdate(item, verified); // fresh signature verification AFTER PreparingToExitAsync
             if (declinedInWindows) return UpdateOutcome.Postponed;
+            if (rebootRequiredInWindows) return UpdateOutcome.Deferred;
             if (closed) return UpdateOutcome.InstallerLaunched;
             if (!terminalReported)
             {
@@ -355,10 +364,12 @@ public sealed class SignedUpdateBackend : IUpdateBackend
             if (!handedOff || await handoff.AbortAsync())
             {
                 var declined = handoff.CancelledBeforeReady;
+                var rebootRequired = handoff.RebootRequiredBeforeReady;
                 handedOff = false;
                 handoff.Dispose();
                 pendingHandoff = null;
                 if (declined) throw new System.ComponentModel.Win32Exception(1223);
+                if (rebootRequired) throw new RebootRequiredException();
             }
             else
             {
@@ -441,8 +452,10 @@ public sealed class SignedUpdateBackend : IUpdateBackend
         }
         // Код 2 до сигнала Ready означает, что Inno Setup отменил запуск до установки.
         internal bool CancelledBeforeReady => !ready.WaitOne(0) && installer is { HasExited: true, ExitCode: 2 };
+        // Код 8 до сигнала Ready означает, что Inno Setup (PreviousInstallCompleted) требует перезагрузку Windows.
+        internal bool RebootRequiredBeforeReady => !ready.WaitOne(0) && installer is { HasExited: true, ExitCode: 8 };
 
-        internal bool AbortConfirmed => stopped.WaitOne(0) || CancelledBeforeReady;
+        internal bool AbortConfirmed => stopped.WaitOne(0) || CancelledBeforeReady || RebootRequiredBeforeReady;
         internal Task WaitForExitAsync() => installer!.WaitForExitAsync();
 
         internal void Commit()
@@ -467,6 +480,8 @@ public sealed class SignedUpdateBackend : IUpdateBackend
             ready.Dispose(); abort.Dispose(); stopped.Dispose(); installer?.Dispose(); parent.Dispose();
         }
     }
+
+    private sealed class RebootRequiredException : Exception;
 
     private sealed class ApplicationSparkle : NetSparkleUpdater.SparkleUpdater
     {

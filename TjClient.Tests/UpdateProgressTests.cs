@@ -129,6 +129,15 @@ static class UpdateProgressTests
             Assert.Equal(Visibility.Visible, progress.FooterPanel.Visibility);
             Assert.Equal("Обновление отложено", progress.HeadingText.Text);
             SaveVisual(progress, visualDir, "progress-declined.png");
+
+            // Reboot required (Inno exit code 8) switches to clear explanation without automatic reboot.
+            lifetime.ReportProgress(new(UpdateStage.RebootRequired, "1.0.13", "1.0.14",
+                Detail: "Windows ожидает перезагрузки для завершения замены файлов TJCloud Client, поэтому обновление сейчас не установлено. Перезагрузите компьютер в удобное время и повторите обновление. Автоматическая перезагрузка не выполняется."));
+            Assert.Equal(Visibility.Visible, progress.ResultBanner.Visibility);
+            Assert.Equal(Visibility.Visible, progress.FooterPanel.Visibility);
+            Assert.Equal("Требуется перезагрузка Windows", progress.HeadingText.Text);
+            Assert.True(progress.ResultDetailText.Text.Contains("Автоматическая перезагрузка не выполняется"), "Нужно явное указание отсутствия автоперезагрузки");
+            SaveVisual(progress, visualDir, "progress-reboot-required.png");
             var closePeer = new ButtonAutomationPeer(progress.CloseButton);
             ((IInvokeProvider)closePeer).Invoke();
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);

@@ -180,7 +180,9 @@ try {
         }
     }
 
-    # A pending file rename targeting {app} genuinely requires a reboot: do NOT launch, explain clearly in /SILENT without rebooting Windows, and stay non-blocking in /VERYSILENT.
+    # Targeted {app} pending file renames:
+    # 1) When a packaged file ({app}\TjCloudClient.exe) already awaits rename, Inno Setup PreviousInstallCompleted exits with code 8 without launching or rebooting.
+    # 2) When another file inside {app} awaits rename, setup completes file copy, skips client launch, shows the Russian explanation dialog in /SILENT without rebooting Windows, and stays non-blocking in /VERYSILENT.
     Remove-Item -LiteralPath $report
     $appSaved = $false
     $appExisted = $false
@@ -193,9 +195,27 @@ try {
             $appExisted = ($null -ne $appOriginal)
             if ($appExisted) { $appKind = $smKey.GetValueKind('PendingFileRenameOperations') }
             $appSaved = $true
+            $exeEntries = @()
+            if ($appExisted) { $exeEntries += @($appOriginal) }
+            $exeEntries += @("\??\$probeDestination\TjCloudClient.exe", '')
+            $smKey.SetValue('PendingFileRenameOperations', [string[]]$exeEntries, [Microsoft.Win32.RegistryValueKind]::MultiString)
+        } finally { $smKey.Close() }
+
+        $blockedArgs = @('/SILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', '/NOICONS', "/DIR=`"$probeDestination`"", '/RESTARTCLIENT=1')
+        $blockedSetup = Start-Process -FilePath $RestartProbeSetupPath -ArgumentList $blockedArgs -PassThru
+        try {
+            if (-not $blockedSetup.WaitForExit(60000)) { throw 'Pending-EXE setup timed out.' }
+            if ($blockedSetup.ExitCode -ne 8) { throw "Expected Inno Setup exit code 8 for pending packaged EXE rename, got: $($blockedSetup.ExitCode)" }
+        }
+        finally { $blockedSetup.Dispose() }
+        Start-Sleep -Milliseconds 300
+        if (Test-Path $report) { throw 'Pending-EXE setup launched client despite exit code 8.' }
+
+        $smKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager', $true)
+        try {
             $entries = @()
             if ($appExisted) { $entries += @($appOriginal) }
-            $entries += @("\??\$probeDestination\TjCloudClient.exe", '')
+            $entries += @("\??\$probeDestination\pending-reboot-marker.dll", '')
             $smKey.SetValue('PendingFileRenameOperations', [string[]]$entries, [Microsoft.Win32.RegistryValueKind]::MultiString)
         } finally { $smKey.Close() }
 

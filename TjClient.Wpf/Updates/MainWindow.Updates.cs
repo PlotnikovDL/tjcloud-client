@@ -109,6 +109,7 @@ public partial class MainWindow : IUpdateLifetime
                 UpdateOutcome.Postponed when stage == UpdateStage.Declined && !string.IsNullOrWhiteSpace(detail) => detail!,
                 UpdateOutcome.Postponed when stage == UpdateStage.Declined => "Запрос прав администратора отменён. Установка не выполнена.",
                 UpdateOutcome.Postponed => "Обновление отложено. Чтобы вернуться к нему, выберите «Ещё» и «Проверить обновления».",
+                UpdateOutcome.Deferred when stage == UpdateStage.RebootRequired && !string.IsNullOrWhiteSpace(detail) => detail!,
                 UpdateOutcome.Deferred => "Обновление отложено: клиент пока нельзя безопасно перезапустить.",
                 UpdateOutcome.Cancelled when manual || shown => "Обновление отменено.",
                 UpdateOutcome.InstallerLaunched => "Запущен установщик обновления. Ожидается перезапуск.",

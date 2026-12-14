@@ -40,7 +40,7 @@ public partial class UpdateProgress : Window
         InstalledVersion.Text = progress.InstalledVersion;
         AvailableVersion.Text = progress.AvailableVersion;
 
-        var terminal = progress.Stage is UpdateStage.Declined or UpdateStage.Failed;
+        var terminal = progress.Stage is UpdateStage.Declined or UpdateStage.RebootRequired or UpdateStage.Failed;
         canClose = terminal;
 
         switch (progress.Stage)
@@ -121,6 +121,17 @@ public partial class UpdateProgress : Window
                         : progress.Detail!);
                 break;
 
+            case UpdateStage.RebootRequired:
+                var rebootStep = Math.Max(lastActiveStep, 2);
+                HeadingText.Text = "Требуется перезагрузка Windows";
+                ApplyTerminalSteps(rebootStep);
+                ShowTerminalResult(
+                    "Установка отложена до перезагрузки",
+                    string.IsNullOrWhiteSpace(progress.Detail)
+                        ? "Перезагрузите компьютер в удобное время и повторите обновление. Автоматическая перезагрузка не выполняется."
+                        : progress.Detail!);
+                break;
+
             case UpdateStage.Failed:
                 HeadingText.Text = "Не удалось обновить клиент";
                 ApplyTerminalSteps(lastActiveStep);
@@ -150,6 +161,9 @@ public partial class UpdateProgress : Window
         UpdateStage.Installing => $"Запущен установщик обновления {progress.AvailableVersion}. Клиент закроется и откроется после установки.",
         UpdateStage.Declined => string.IsNullOrWhiteSpace(progress.Detail)
             ? "Запрос прав администратора отменён. Установка не выполнена."
+            : progress.Detail!,
+        UpdateStage.RebootRequired => string.IsNullOrWhiteSpace(progress.Detail)
+            ? "Требуется перезагрузка Windows для завершения замены файлов. Автоматическая перезагрузка не выполняется."
             : progress.Detail!,
         UpdateStage.Failed => string.IsNullOrWhiteSpace(progress.Detail)
             ? "Не удалось выполнить обновление. Установка не начата."
