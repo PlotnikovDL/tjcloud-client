@@ -81,11 +81,8 @@ $defaultInstall = Join-Path $env:ProgramFiles 'TJCloudClient'
 if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $defaultInstall) -or (Get-Process -Name TjCloudClient -ErrorAction SilentlyContinue)) { throw 'Unexpected existing client or registration. Nothing will be stopped or overwritten.' }
 Add-Type -AssemblyName System.Drawing
 if (-not ('E2EWindowCapture' -as [type])) {
-    Add-Type -ReferencedAssemblies System.Drawing @'
+    Add-Type @'
 using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class E2EWindowCapture {
@@ -94,42 +91,49 @@ public static class E2EWindowCapture {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder text, int length);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out Rect rect);
-    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hWnd, IntPtr dc, uint flags);
-    struct Rect { public int Left, Top, Right, Bottom; }
-    public static bool SaveVisibleWindow(int[] pids, string classFilter, string outputPath) {
-        var allowed = new HashSet<uint>();
-        foreach (var pid in pids) allowed.Add((uint)pid);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out Rect rect);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr dc, uint flags);
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    public static IntPtr FindVisibleWindow(int[] pids, string classFilter) {
         IntPtr found = IntPtr.Zero;
-        Rect foundRect = default;
         EnumWindows((hWnd, _) => {
             if (!IsWindowVisible(hWnd)) return true;
-            GetWindowThreadProcessId(hWnd, out uint pid);
-            if (!allowed.Contains(pid)) return true;
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (Array.IndexOf(pids, (int)pid) < 0) return true;
             if (!string.IsNullOrEmpty(classFilter)) {
                 var cls = new StringBuilder(128);
                 GetClassName(hWnd, cls, cls.Capacity);
                 if (!string.Equals(cls.ToString(), classFilter, StringComparison.Ordinal)) return true;
             }
-            if (!GetWindowRect(hWnd, out Rect rect)) return true;
+            Rect rect;
+            if (!GetWindowRect(hWnd, out rect)) return true;
             if (rect.Right - rect.Left < 100 || rect.Bottom - rect.Top < 80) return true;
             found = hWnd;
-            foundRect = rect;
             return false;
         }, IntPtr.Zero);
-        if (found == IntPtr.Zero) return false;
-        using var image = new Bitmap(foundRect.Right - foundRect.Left, foundRect.Bottom - foundRect.Top);
-        using var graphics = Graphics.FromImage(image);
-        var dc = graphics.GetHdc();
-        bool ok;
-        try { ok = PrintWindow(found, dc, 2); }
-        finally { graphics.ReleaseHdc(dc); }
-        if (!ok) return false;
-        image.Save(outputPath, ImageFormat.Png);
-        return true;
+        return found;
     }
 }
 '@
+}
+function Save-WindowScreenshot([int[]]$Pids, [string]$ClassFilter, [string]$OutputPath) {
+    $hwnd = [E2EWindowCapture]::FindVisibleWindow($Pids, $ClassFilter)
+    if ($hwnd -eq [IntPtr]::Zero) { return $false }
+    $rect = New-Object E2EWindowCapture+Rect
+    if (-not [E2EWindowCapture]::GetWindowRect($hwnd, [ref]$rect)) { return $false }
+    $width = $rect.Right - $rect.Left
+    $height = $rect.Bottom - $rect.Top
+    if ($width -lt 100 -or $height -lt 80) { return $false }
+    $image = [Drawing.Bitmap]::new($width, $height)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try {
+        $dc = $graphics.GetHdc()
+        try { if (-not [E2EWindowCapture]::PrintWindow($hwnd, $dc, 2)) { return $false } }
+        finally { $graphics.ReleaseHdc($dc) }
+        $image.Save($OutputPath, [Drawing.Imaging.ImageFormat]::Png)
+        return $true
+    } finally { $graphics.Dispose(); $image.Dispose() }
 }
 function Wait-Record([string]$Path, [int]$Seconds = 120) {
     $until = [DateTime]::UtcNow.AddSeconds($Seconds)
@@ -282,7 +286,7 @@ foreach ($scenario in (@('running', 'paused', 'tampered') + @('reboot-pending'))
                                 if ($old.HasExited -or (Get-FileHash -LiteralPath (Join-Path $destination 'TjClient.Tests.dll')).Hash -cne $oldPayloadHash) { throw 'Installer changed payload before the old PID exited.' }
                                 if (-not $installerWindowObserved) {
                                     $installerTree = @([int]$process.ProcessId) + @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.ProcessId)" | ForEach-Object { [int]$_.ProcessId })
-                                    $installerWindowObserved = [E2EWindowCapture]::SaveVisibleWindow([int[]]$installerTree, 'TWizardForm', (Join-Path $case 'installer-progress.png'))
+                                    $installerWindowObserved = Save-WindowScreenshot ([int[]]$installerTree) 'TWizardForm' (Join-Path $case 'installer-progress.png')
                                 }
                                 Start-Sleep -Milliseconds 100
                             }
@@ -324,7 +328,7 @@ foreach ($scenario in (@('running', 'paused', 'tampered') + @('reboot-pending'))
             }
             $runtime = @($new.Modules | Where-Object ModuleName -eq 'coreclr.dll')
             if ($runtime.Count -ne 1 -or -not $runtime[0].FileName.StartsWith($destination + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Restart did not load self-contained runtime.' }
-            if (-not [E2EWindowCapture]::SaveVisibleWindow(@([int]$new.Id), '', (Join-Path $case 'reopened-client-window.png'))) { throw 'Reopened client window screenshot failed.' }
+            if (-not (Save-WindowScreenshot @([int]$new.Id) '' (Join-Path $case 'reopened-client-window.png'))) { throw 'Reopened client window screenshot failed.' }
         }
         [IO.File]::WriteAllText((Join-Path $case 'client-stop'), 'stop')
         $client = if ($null -ne $new) { $new } else { $old }
