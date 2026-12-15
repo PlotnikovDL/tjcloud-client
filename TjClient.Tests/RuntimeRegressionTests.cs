@@ -70,9 +70,12 @@ static class RuntimeRegressionTests
             RedirectStandardError = true, CreateNoWindow = true, WorkingDirectory = source };
         foreach (var arg in new[] { "publish", Path.Combine(source, "Harmless.csproj"), "-c", "Release", "-o", output })
             build.ArgumentList.Add(arg);
+        var dotnetHome = Path.Combine(fixture.Root, "dotnet-home");
         build.Environment["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false";
         build.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-        build.Environment["DOTNET_CLI_HOME"] = Path.Combine(fixture.Root, "dotnet-home");
+        build.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
+        build.Environment["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1";
+        build.Environment["DOTNET_CLI_HOME"] = dotnetHome;
         build.Environment["NUGET_PACKAGES"] = Path.Combine(fixture.Root, "packages");
         using (var compiler = Process.Start(build)!)
         {
@@ -81,6 +84,12 @@ static class RuntimeRegressionTests
             await compiler.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(90));
             var diagnostic = await stdout + await stderr;
             Assert.True(compiler.ExitCode == 0, "Harmless argv fixture did not build: " + diagnostic);
+        }
+        using (var environmentKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey("Environment"))
+        {
+            var userPath = environmentKey?.GetValue("Path", "", Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames) as string ?? "";
+            Assert.True(!userPath.Contains(dotnetHome, StringComparison.OrdinalIgnoreCase),
+                "Isolated DOTNET_CLI_HOME must not pollute HKCU\\Environment\\Path");
         }
         var executable = Path.Combine(output, "Harmless.exe");
         if (terminalBoundary != null)

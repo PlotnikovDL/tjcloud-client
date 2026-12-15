@@ -31,6 +31,8 @@ if ([version]$newVersion -le [version]'0.9.0') { throw 'Central numeric version 
 New-Item -ItemType Directory -Path $root | Out-Null
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+$env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
+$env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
 $env:DOTNET_CLI_HOME = Join-Path $root 'dotnet-home'
 # A short isolated package cache avoids silent omissions at the Windows extraction path limit.
 $env:NUGET_PACKAGES = Join-Path $root 'n'
