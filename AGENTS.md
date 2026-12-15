@@ -20,6 +20,7 @@
 
 - Быстрая проверка: `python -m unittest discover -s tests -v`. Полная сборка с native-тестами и smoke: `./scripts/Build.ps1 -ArtifactsRoot ./artifacts/build-check` с новым каталогом вывода.
 - При параллельной сборке задавать отдельный `ArtifactsRoot` или `ArtifactsPath`. Не перезаписывать чужие результаты.
+- Во всех тестах и скриптах, где задаётся временный `DOTNET_CLI_HOME`, обязательно выставлять `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false` и `DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1`, чтобы `.NET SDK` не дописывал временные каталоги `\.dotnet\tools` в `HKCU\Environment\Path`.
 - `scripts/Test-BranchPolicy.ps1` проверяет маршрут PR, точное совпадение тега с центральной версией и реальное Git-происхождение коммита тега из `origin/master`. Для проверки тега нужен checkout с полной историей.
 - PR CI остаётся read-only, без release-секретов. Права записи и attestation допустимы только в отдельном job выпуска после успешных проверок тега и сборки.
 - `scripts/Test-Installer.ps1` запускать только на временном GitHub-hosted Windows runner. Не подделывать окружение ради установки на рабочем ПК. Не использовать настоящий профиль, ключ или журналы пользователя в тестах.
