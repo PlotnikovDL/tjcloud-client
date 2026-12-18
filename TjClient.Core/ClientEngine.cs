@@ -2,7 +2,7 @@ using System.Runtime.ExceptionServices;
 
 namespace TjClient.Core;
 
-public sealed class ClientEngine(string root, long sourceId, QueueStore queue, CollectorClient api, FolderAccess? folderAccess = null)
+public sealed class ClientEngine(string root, long sourceId, QueueStore queue, CollectorClient api, FolderAccess? folderAccess = null, string? folderLabel = null)
 {
     private const int MaxConcurrency = 4;
     private const long TargetArchiveUncompressedBytes = 128L * 1024 * 1024;
@@ -11,6 +11,7 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
     internal static readonly TimeSpan QuotaRetryDelay = TimeSpan.FromHours(1);
 
     private readonly FolderAccess access = folderAccess ?? FolderAccess.Current;
+    private readonly string? label = string.IsNullOrWhiteSpace(folderLabel) ? null : JournalFolder.NormalizeLabel(folderLabel);
     public event Action<QueueItem>? Progress;
     public event Action<int>? ScanProgress;
     public event Action? RecipientVerified;
@@ -330,7 +331,8 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
             {
                 item = Apply(item, await api.RegisterArchive(item.UploadPath, item.File.Size, item.Hash,
                     item.UncompressedBytes, item.ArchiveFiles!.Count, ct,
-                    status.SupportsPassNumbers ? item.PassId : null));
+                    status.SupportsPassNumbers ? item.PassId : null,
+                    status.SupportsFolders ? label : null));
                 trackCurrent(item);
                 Save(item);
             }
@@ -402,7 +404,8 @@ public sealed class ClientEngine(string root, long sourceId, QueueStore queue, C
         if (item.UploadId == null)
         {
             item = Apply(item, await api.Register(item.UploadPath, item.File.Size, hash, ct,
-                status.SupportsPassNumbers ? item.PassId : null));
+                status.SupportsPassNumbers ? item.PassId : null,
+                status.SupportsFolders ? label : null));
             Save(item);
         }
         if (item.State != QueueState.Uploading) return;

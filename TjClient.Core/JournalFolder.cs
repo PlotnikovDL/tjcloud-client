@@ -7,9 +7,23 @@ using Microsoft.Win32.SafeHandles;
 
 namespace TjClient.Core;
 
-public sealed record JournalFolder(string Path, string UserName = "", byte[]? SavedPassword = null)
+public sealed record JournalFolder(string Path, string UserName = "", byte[]? SavedPassword = null, string Label = "")
 {
+    public const int MaxLabelLength = 128;
+
     [JsonIgnore] public byte[]? SessionPassword { get; init; }
+    [JsonIgnore] public string DisplayName => string.IsNullOrEmpty(Label) ? Path : $"{Label} ({Path})";
+
+    public static string NormalizeLabel(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return "";
+        var trimmed = label.Trim();
+        if (trimmed.Length > MaxLabelLength)
+            throw new ArgumentException($"Название папки не должно быть длиннее {MaxLabelLength} символов.");
+        if (trimmed.Any(char.IsControl))
+            throw new ArgumentException("Название папки не должно содержать управляющие символы.");
+        return trimmed;
+    }
 
     public static string Normalize(string path)
     {
@@ -34,6 +48,7 @@ public sealed record JournalFolder(string Path, string UserName = "", byte[]? Sa
             roots.Add(prefix);
             if (folder.UserName.Length != 0 && !IsShare(path))
                 throw new ArgumentException("Для отдельной учётной записи укажите сетевой путь к общей папке.");
+            NormalizeLabel(folder.Label);
         }
     }
 

@@ -20,12 +20,16 @@ public sealed record ClientProfile
     public string QueueKey => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(Folder).TrimEnd('\\').ToUpperInvariant() + "\n" + EndpointPolicy.Parse(Endpoint).AbsoluteUri + "\n" + SourceId)));
     private string Binding => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(QueueKey + "\n" + Token + "\n" + Mode + "\n" + Since?.UtcTicks + FolderBinding)));
     private string FolderBinding => ConfiguredFolders == null ? "" : "\n" + System.Text.Json.JsonSerializer.Serialize(
-        ConfiguredFolders.Select(folder => new { Path = JournalFolder.Normalize(folder.Path).ToUpperInvariant(), folder.UserName }));
+        ConfiguredFolders.Select(folder => new { Path = JournalFolder.Normalize(folder.Path).ToUpperInvariant(), folder.UserName }))
+        + (ConfiguredFolders.Any(folder => !string.IsNullOrEmpty(folder.Label))
+            ? "\n" + System.Text.Json.JsonSerializer.Serialize(ConfiguredFolders.Select(folder => folder.Label ?? ""))
+            : "");
     public ClientProfile WithFolders(IReadOnlyList<JournalFolder> folders)
     {
         JournalFolder.Validate(folders);
-        var first = folders.FirstOrDefault();
-        return this with { Folder = first?.Path ?? "", ConfiguredFolders = folders.Count > 1 || first?.UserName.Length > 0 ? folders.ToArray() : null,
+        var normalized = folders.Select(folder => folder with { Label = JournalFolder.NormalizeLabel(folder.Label) }).ToArray();
+        var first = normalized.FirstOrDefault();
+        return this with { Folder = first?.Path ?? "", ConfiguredFolders = normalized.Length > 1 || first?.UserName.Length > 0 || !string.IsNullOrEmpty(first?.Label) ? normalized : null,
             Running = false, ConsentBinding = "" };
     }
     public ClientProfile ChangeEndpoint(string endpoint) => endpoint == Endpoint ? this : this with { Endpoint = endpoint, Token = "", SourceId = 0, SourceName = "", ConsentBinding = "", Running = false };

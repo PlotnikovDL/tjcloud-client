@@ -3,6 +3,8 @@
   <StackPanel Margin="20">
     <TextBlock Text="Путь к папке" Margin="0,0,0,5"/>
     <DockPanel><Button DockPanel.Dock="Right" Content="Выбрать..." Padding="12,4" Margin="8,0,0,0" Click="Browse"/><TextBox x:Name="PathBox" Padding="6,5"/></DockPanel>
+    <TextBlock Text="Название (необязательно)" Margin="0,12,0,5"/>
+    <TextBox x:Name="LabelBox" Padding="6,5" MaxLength="128" ToolTip="Метка папки для отображения и отбора на сервере. Реальный путь к папке на сервер не отправляется."/>
     <CheckBox x:Name="OtherAccount" Content="Использовать другую учётную запись Windows" Margin="0,16,0,6"/>
     <StackPanel IsEnabled="{Binding IsChecked, ElementName=OtherAccount}">
       <TextBlock Text="Логин" Margin="0,6,0,4"/><TextBox x:Name="LoginBox" Padding="6,5" ToolTip="Имя, ДОМЕН\имя или имя@домен"/>

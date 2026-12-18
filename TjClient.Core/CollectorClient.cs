@@ -7,7 +7,7 @@ using System.Text.Json;
 
 namespace TjClient.Core;
 
-public sealed record CollectorStatus(int ProtocolVersion, long SourceId, string SourceName, int ChunkBytes, long MaxFileBytes, bool SupportsPassNumbers = false, bool SupportsArchives = false, long MaxArchiveUncompressedBytes = 0, int MaxArchiveFiles = 0);
+public sealed record CollectorStatus(int ProtocolVersion, long SourceId, string SourceName, int ChunkBytes, long MaxFileBytes, bool SupportsPassNumbers = false, bool SupportsArchives = false, long MaxArchiveUncompressedBytes = 0, int MaxArchiveFiles = 0, bool SupportsFolders = false);
 public sealed record Upload(string UploadId, string RelativePath, long SizeBytes, long ReceivedBytes, string Status, long? JobId, string? Error, long? PassNumber = null);
 
 public sealed class CollectorClient : IDisposable
@@ -34,14 +34,15 @@ public sealed class CollectorClient : IDisposable
         ownsClient = client == null;
     }
     public Task<CollectorStatus> Status(CancellationToken ct = default) => Send<CollectorStatus>(HttpMethod.Get, "status", null, ct);
-    public Task<Upload> Register(string relative, long size, string hash, CancellationToken ct = default, Guid? passId = null)
+    public Task<Upload> Register(string relative, long size, string hash, CancellationToken ct = default, Guid? passId = null, string? folderLabel = null)
     {
         var registration = new Dictionary<string, object> { ["relative_path"] = relative, ["size_bytes"] = size, ["sha256"] = hash };
         if (passId.HasValue) registration["pass_id"] = passId.Value;
+        if (!string.IsNullOrEmpty(folderLabel)) registration["folder_label"] = folderLabel;
         var payload = JsonSerializer.Serialize(registration);
         return Send<Upload>(HttpMethod.Post, "uploads", () => new StringContent(payload, Encoding.UTF8, "application/json"), ct);
     }
-    public Task<Upload> RegisterArchive(string relative, long size, string hash, long uncompressedBytes, int fileCount, CancellationToken ct = default, Guid? passId = null)
+    public Task<Upload> RegisterArchive(string relative, long size, string hash, long uncompressedBytes, int fileCount, CancellationToken ct = default, Guid? passId = null, string? folderLabel = null)
     {
         var registration = new Dictionary<string, object>
         {
@@ -53,6 +54,7 @@ public sealed class CollectorClient : IDisposable
             ["file_count"] = fileCount
         };
         if (passId.HasValue) registration["pass_id"] = passId.Value;
+        if (!string.IsNullOrEmpty(folderLabel)) registration["folder_label"] = folderLabel;
         var payload = JsonSerializer.Serialize(registration);
         return Send<Upload>(HttpMethod.Post, "uploads", () => new StringContent(payload, Encoding.UTF8, "application/json"), ct);
     }

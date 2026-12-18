@@ -72,6 +72,8 @@ tests.Add(("single_start_invalid_key_and_one_unavailable_folder", TjClient.Wpf.S
 tests.Add(("wpf_folders_resume_isolate_outage_and_remove", TjClient.Wpf.FolderTests.Multiple));
 tests.Add(("wpf_edit_folder_credentials_and_confirm_target", TjClient.Wpf.FolderTests.EditSelection));
 tests.Add(("folder_account_storage_and_consent", TjClient.Wpf.FolderTests.AccountStorage));
+tests.Add(("folder_label_storage_consent_and_editor", TjClient.Wpf.FolderTests.LabelStorageAndEditor));
+tests.Add(("folder_label_delivery_for_file_and_archive", TjClient.Wpf.FolderTests.LabelDeliveryAndArchive));
 tests.Add(("wpf_compact_new_profile_prod_saved_dev_unchanged_no_network", TjClient.Wpf.CompactWindowTests.ProfileDefaults));
 tests.Add(("wpf_compact_exclusive_modes_centered_date_paused_period", TjClient.Wpf.CompactWindowTests.ModesAndDate));
 tests.Add(("wpf_migrates_saved_poll_interval_before_first_cycle_and_checks_bounds", TjClient.Wpf.WindowTests.PollIntervals));
