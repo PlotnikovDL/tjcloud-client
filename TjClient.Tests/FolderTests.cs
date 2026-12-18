@@ -131,6 +131,12 @@ internal static class FolderTests
         Assert.Throws<ArgumentException>(() => JournalFolder.NormalizeLabel("bad\nlabel"));
         Assert.Throws<ArgumentException>(() => JournalFolder.NormalizeLabel("bad\tlabel"));
         Assert.Throws<ArgumentException>(() => JournalFolder.NormalizeLabel("bad\0label"));
+        Assert.Throws<ArgumentException>(() => JournalFolder.NormalizeLabel("bad\u200elabel"));
+        Assert.Throws<ArgumentException>(() => JournalFolder.NormalizeLabel("bad\u200blabel"));
+        Assert.Throws<ArgumentException>(() => JournalFolder.NormalizeLabel("bad\u202elabel"));
+        Assert.Throws<ArgumentException>(() => JournalFolder.NormalizeLabel("bad\u00adlabel"));
+        Assert.Throws<ArgumentException>(() => JournalFolder.NormalizeLabel("bad\uD800label"));
+        Assert.Equal("Папка \U0001F4C1", JournalFolder.NormalizeLabel("Папка \U0001F4C1"));
 
         using var state = new Fixture();
         using var local = new Fixture();
