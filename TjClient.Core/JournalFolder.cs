@@ -1,15 +1,41 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 using System.Text.Json.Serialization;
 using Microsoft.Win32.SafeHandles;
 
 namespace TjClient.Core;
 
-public sealed record JournalFolder(string Path, string UserName = "", byte[]? SavedPassword = null)
+public sealed record JournalFolder(string Path, string UserName = "", byte[]? SavedPassword = null, string Label = "")
 {
+    public const int MaxLabelLength = 128;
+
     [JsonIgnore] public byte[]? SessionPassword { get; init; }
+    [JsonIgnore] public string DisplayName => string.IsNullOrEmpty(Label) ? Path : $"{Label} ({Path})";
+
+    public static string NormalizeLabel(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return "";
+        var trimmed = label.Trim();
+        if (trimmed.Length > MaxLabelLength)
+            throw new ArgumentException($"Название папки не должно быть длиннее {MaxLabelLength} символов.");
+        // Отклоняем все категории Unicode "C*" (Control, Format, Surrogate, PrivateUse, OtherNotAssigned)
+        // и непарные суррогаты - в точности как серверная проверка unicodedata.category(ch).startswith("C"),
+        // чтобы невидимые символы вроде LRM (\u200e) из Проводника не блокировали отправку ответом 422.
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            if (!Rune.TryGetRuneAt(trimmed, i, out var rune))
+                throw new ArgumentException("Название папки не должно содержать управляющие символы.");
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+                or UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned)
+                throw new ArgumentException("Название папки не должно содержать управляющие символы.");
+            i += rune.Utf16SequenceLength - 1;
+        }
+        return trimmed;
+    }
 
     public static string Normalize(string path)
     {
@@ -34,6 +60,7 @@ public sealed record JournalFolder(string Path, string UserName = "", byte[]? Sa
             roots.Add(prefix);
             if (folder.UserName.Length != 0 && !IsShare(path))
                 throw new ArgumentException("Для отдельной учётной записи укажите сетевой путь к общей папке.");
+            NormalizeLabel(folder.Label);
         }
     }
 

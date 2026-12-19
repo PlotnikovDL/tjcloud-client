@@ -16,6 +16,7 @@ public partial class FolderEditor : Window
         InitializeComponent();
         original = folder;
         PathBox.Text = folder?.Path ?? "";
+        LabelBox.Text = folder?.Label ?? "";
         OtherAccount.IsChecked = !string.IsNullOrEmpty(folder?.UserName);
         LoginBox.Text = folder?.UserName ?? "";
         Remember.IsChecked = folder?.SavedPassword != null;
@@ -41,7 +42,8 @@ public partial class FolderEditor : Window
         try
         {
             var path = JournalFolder.Normalize(PathBox.Text.Trim());
-            var folder = new JournalFolder(path);
+            var label = JournalFolder.NormalizeLabel(LabelBox.Text);
+            var folder = new JournalFolder(path, Label: label);
             if (OtherAccount.IsChecked == true)
             {
                 var login = LoginBox.Text.Trim();
@@ -53,7 +55,7 @@ public partial class FolderEditor : Window
                 var password = secret.Length > 0 ? JournalFolder.ProtectPassword(secret)
                     : sameAccount ? original!.SavedPassword ?? original.SessionPassword : null;
                 if (password == null) throw new ArgumentException("Введите пароль для этой папки и логина.");
-                folder = Remember.IsChecked == true ? new(path, login, password) : new(path, login) { SessionPassword = password };
+                folder = Remember.IsChecked == true ? new(path, login, password, label) : new(path, login, Label: label) { SessionPassword = password };
             }
             JournalFolder.Validate([folder]);
             Result = folder;

@@ -78,12 +78,12 @@ public partial class MainWindow
                     Dispatcher.BeginInvoke(() =>
                     {
                         if (ct.IsCancellationRequested || cancellation?.Token != ct) return;
-                        scanLines[index] = $"{folder.Path} - просмотрено файлов: {count}";
+                        scanLines[index] = $"{folder.DisplayName} - просмотрено файлов: {count}";
                         StatusText.Text = string.Join(Environment.NewLine, scanLines.Where(line => line != null));
                     });
                 }
                 Scanned(0);
-                var engine = new ClientEngine(folder.Path, active.SourceId, queue, api, access);
+                var engine = new ClientEngine(folder.Path, active.SourceId, queue, api, access, folder.Label);
                 engine.ScanProgress += Scanned;
                 if (verified == null)
                     engine.RecipientVerified += () => Dispatcher.BeginInvoke(() =>
